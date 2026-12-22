@@ -1462,3 +1462,144 @@ fn test_nested_router_does_not_steal_focus_from_parent_tabs() {
     let _ = app.handle_raw_input(&mut state, enc_confirm, &mapper);
     assert!(!state.header_clicked);
 }
+
+#[test]
+fn test_tabs_edit_adjust_does_not_leak_to_carousel_and_tab_view_works() {
+    struct State {
+        tab: usize,
+        carousel_idx: usize,
+        tab1_clicked: bool,
+    }
+    let mut state = State {
+        tab: 0,
+        carousel_idx: 0,
+        tab1_clicked: false,
+    };
+
+    // 1. TabView with Carousel on tab 1: rotating encoder while editing TabView bar
+    // must switch tabs cleanly WITHOUT triggering Carousel adjustment!
+    let root = TabView::<State, ()>::new(|s| s.tab)
+        .on_change_state(|s, idx| s.tab = idx)
+        .tab("Overview", Label::new("Overview Content"))
+        .tab(
+            "Modes",
+            Carousel::<State, (), _>::new()
+                .height(140.px())
+                .on_change_state(|s, idx| s.carousel_idx = idx)
+                .children((
+                    Button::<State, ()>::new("Card0").on_click_state(|s| s.tab1_clicked = true),
+                    Label::new("Card1"),
+                    Label::new("Card2"),
+                )),
+        );
+
+    let mut app = App::new(root, Theme::dark());
+    let mut renderer = MockRenderer::new(320, 220);
+    let mapper = DefaultInputMapper;
+
+    let enc_next = RawInput::Encoder {
+        delta: 1,
+        pressed: false,
+    };
+    let enc_confirm = RawInput::Encoder {
+        delta: 0,
+        pressed: true,
+    };
+
+    assert!(app.render(&state, &mut renderer).is_ok());
+
+    // Focus is on TabView bar (slot 0); enter edit mode and rotate to switch to tab 1 ("Modes")
+    let _ = app.handle_raw_input(&mut state, enc_confirm, &mapper);
+    let _ = app.handle_raw_input(&mut state, enc_next, &mapper);
+    assert_eq!(state.tab, 1);
+    // Carousel inside tab 1 MUST still be at index 0 (no event leakage!)
+    assert_eq!(state.carousel_idx, 0);
+
+    // Rotate again while still editing TabView bar -> wraps back to tab 0, Carousel stays 0
+    let _ = app.handle_raw_input(&mut state, enc_next, &mapper);
+    assert_eq!(state.tab, 0);
+    assert_eq!(state.carousel_idx, 0);
+}
+
+#[test]
+fn test_bottom_nav_standalone_and_bottom_nav_view() {
+    struct NavState {
+        tab: usize,
+        home_clicks: u32,
+    }
+    let mut state = NavState {
+        tab: 0,
+        home_clicks: 0,
+    };
+
+    // 1. All-in-one BottomNavView with icon + badge + touch & encoder navigation
+    const ICON_DATA: [u8; 16] = [255; 16];
+    const ICON: ImageData<'static> = ImageData::from_alpha8(4, 4, &ICON_DATA);
+
+    let root = BottomNavView::<NavState, ()>::new(|s| s.tab)
+        .on_change_state(|s, idx| s.tab = idx)
+        .item(
+            "Home",
+            Some(ICON),
+            Button::<NavState, ()>::new("Action").on_click_state(|s| s.home_clicks += 1),
+        )
+        .entry(
+            BottomNavItem::new("Alerts").icon(ICON).badge(true),
+            Label::new("Alerts Page"),
+        )
+        .item("Settings", None, Label::new("Settings Page"));
+
+    let mut app = App::new(root, Theme::light());
+    let mut renderer = MockRenderer::new(300, 240);
+    let mapper = DefaultInputMapper;
+    assert!(app.render(&state, &mut renderer).is_ok());
+
+    // Click the 2nd item ("Alerts") in the bottom bar (bottom ~50px, middle x=150)
+    let _ = app.handle_raw_input(
+        &mut state,
+        RawInput::Touch {
+            pos: Point::new(150, 220),
+            state: TouchState::Down,
+        },
+        &mapper,
+    );
+    let _ = app.handle_raw_input(
+        &mut state,
+        RawInput::Touch {
+            pos: Point::new(150, 220),
+            state: TouchState::Up,
+        },
+        &mapper,
+    );
+    assert_eq!(state.tab, 1);
+
+    // 2. Standalone BottomNav (decoupled mode for pairing with Router / LazyRouter)
+    const ITEMS: &[BottomNavItem<'static>] = &[
+        BottomNavItem::new("Home").icon(ICON),
+        BottomNavItem::new("Profile").badge(true),
+    ];
+    let mut standalone_tab = 0usize;
+    let bar = BottomNav::<usize, ()>::new(ITEMS, |s| *s).on_change_state(|s, idx| *s = idx);
+    let mut app2 = App::new(bar, Theme::dark());
+    let mut renderer2 = MockRenderer::new(240, 56);
+    assert!(app2.render(&standalone_tab, &mut renderer2).is_ok());
+
+    // Encoder: confirm enters edit mode, +1 switches to "Profile" (1)
+    let _ = app2.handle_raw_input(
+        &mut standalone_tab,
+        RawInput::Encoder {
+            delta: 0,
+            pressed: true,
+        },
+        &mapper,
+    );
+    let _ = app2.handle_raw_input(
+        &mut standalone_tab,
+        RawInput::Encoder {
+            delta: 1,
+            pressed: false,
+        },
+        &mapper,
+    );
+    assert_eq!(standalone_tab, 1);
+}

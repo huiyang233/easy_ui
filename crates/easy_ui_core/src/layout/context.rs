@@ -2,7 +2,7 @@
 
 use crate::color::Color;
 use crate::geometry::{Point, Rect, Size};
-use crate::input::FocusManager;
+use crate::input::{FocusManager, NavEvent, UiEvent};
 use crate::render::{ClippedRenderer, FontProvider, Renderer, draw_text_with, measure_text_with};
 use crate::style::{FontId, InheritedStyle, Style};
 use crate::theme::Theme;
@@ -112,6 +112,17 @@ pub struct EventCtx<'a> {
     pub handled: bool,
 }
 
+/// Result of unified encoder/keyboard edit-mode navigation handling via [`EventCtx::handle_edit_nav`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditNavAction {
+    /// Event was consumed internally (toggled edit mode on `Confirm` or exited on `Back`).
+    Handled,
+    /// Focused widget received a non-zero `NavEvent::Adjust(delta)` (already marked consumed).
+    Adjust(i16),
+    /// Event was not an applicable focused edit-nav event; continue handling pointer/other events.
+    Ignored,
+}
+
 impl<'a> EventCtx<'a> {
     /// Claims the next focus slot, returning `(slot_index, is_currently_focused)`.
     pub fn next_focus_slot(&mut self) -> (usize, bool) {
@@ -120,9 +131,44 @@ impl<'a> EventCtx<'a> {
         (slot, slot == self.focus.current())
     }
 
-    /// Marks this pointer/drag/wheel event as consumed so parent containers will not scroll or hijack the gesture.
+    /// Marks this event as consumed so parent or sibling containers will not double-handle it.
     #[inline]
     pub fn consume(&mut self) {
         self.handled = true;
+    }
+
+    /// Unified handler for focus-gated encoder/keyboard edit controls (`Slider`, `Switch`, `Tabs`, `Carousel`, etc.).
+    ///
+    /// - `Confirm` (when `is_focused`): toggles focus edit mode, marks `changed` and `consumed`, returns [`EditNavAction::Handled`].
+    /// - `Back` (when `is_focused && is_editing()`): exits edit mode, marks `changed` and `consumed`, returns [`EditNavAction::Handled`].
+    /// - `Adjust(delta)` (when `is_focused && delta != 0`): marks `consumed`, returns [`EditNavAction::Adjust(delta)`].
+    /// - Anything else: returns [`EditNavAction::Ignored`].
+    pub fn handle_edit_nav(&mut self, is_focused: bool, event: UiEvent) -> EditNavAction {
+        if !is_focused {
+            return EditNavAction::Ignored;
+        }
+        match event {
+            UiEvent::Nav(NavEvent::Confirm) => {
+                if self.focus.is_editing() {
+                    self.focus.exit_edit();
+                } else {
+                    self.focus.enter_edit();
+                }
+                self.changed = true;
+                self.consume();
+                EditNavAction::Handled
+            }
+            UiEvent::Nav(NavEvent::Back) if self.focus.is_editing() => {
+                self.focus.exit_edit();
+                self.changed = true;
+                self.consume();
+                EditNavAction::Handled
+            }
+            UiEvent::Nav(NavEvent::Adjust(delta)) if delta != 0 => {
+                self.consume();
+                EditNavAction::Adjust(delta)
+            }
+            _ => EditNavAction::Ignored,
+        }
     }
 }

@@ -4,8 +4,8 @@ use crate::anim::{Animatable, Animated, Easing};
 use crate::color::Color;
 use crate::geometry::{Point, Rect, Size};
 use crate::impl_styled;
-use crate::input::{NavEvent, PointerEvent, UiEvent};
-use crate::layout::{EventCtx, LayoutCtx, RenderCtx};
+use crate::input::{PointerEvent, UiEvent};
+use crate::layout::{EditNavAction, EventCtx, LayoutCtx, RenderCtx};
 use crate::render::Renderer;
 use crate::style::Style;
 use crate::theme::ColorToken;
@@ -167,29 +167,19 @@ impl<State, Msg> Widget<State, Msg> for Switch<'_, State, Msg> {
         let (slot, is_focused) = ctx.next_focus_slot();
         let next_val = !(self.checked_fn)(state);
 
-        match event {
-            // Encoder: Confirm enters/exits edit mode; Adjust toggles while editing; Back exits edit mode
-            UiEvent::Nav(NavEvent::Confirm) if is_focused => {
-                if ctx.focus.is_editing() {
-                    ctx.focus.exit_edit();
-                } else {
-                    ctx.focus.enter_edit();
-                }
-                ctx.changed = true;
-                None
-            }
-            UiEvent::Nav(NavEvent::Adjust(delta)) if is_focused && delta != 0 => {
+        match ctx.handle_edit_nav(is_focused, event) {
+            EditNavAction::Handled => return None,
+            EditNavAction::Adjust(_) => {
                 if let Some(f) = self.on_toggle_state {
                     f(state, next_val);
                 }
                 ctx.changed = true;
-                self.on_toggle.map(|f| f(next_val))
+                return self.on_toggle.map(|f| f(next_val));
             }
-            UiEvent::Nav(NavEvent::Back) if is_focused && ctx.focus.is_editing() => {
-                ctx.focus.exit_edit();
-                ctx.changed = true;
-                None
-            }
+            EditNavAction::Ignored => {}
+        }
+
+        match event {
             // Touch: clicking toggles directly without entering edit mode
             UiEvent::Pointer(PointerEvent::Click(pos)) if rect.contains(pos) => {
                 ctx.focus.set_current(slot);

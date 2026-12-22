@@ -2,8 +2,8 @@
 
 use crate::geometry::{Point, Rect, Size};
 use crate::impl_styled;
-use crate::input::{NavEvent, PointerEvent, UiEvent};
-use crate::layout::{EventCtx, LayoutCtx, RenderCtx};
+use crate::input::{PointerEvent, UiEvent};
+use crate::layout::{EditNavAction, EventCtx, LayoutCtx, RenderCtx};
 use crate::render::Renderer;
 use crate::style::Style;
 use crate::theme::ColorToken;
@@ -166,29 +166,19 @@ impl<State, Msg> Widget<State, Msg> for Slider<State, Msg> {
             self.on_change.map(|f| f(v))
         };
 
-        match event {
-            // Encoder: Confirm toggles edit mode; Adjust steps the value while editing (or with left/right keys)
-            UiEvent::Nav(NavEvent::Confirm) if is_focused => {
-                if ctx.focus.is_editing() {
-                    ctx.focus.exit_edit();
-                } else {
-                    ctx.focus.enter_edit();
-                }
-                ctx.changed = true;
-                None
-            }
-            UiEvent::Nav(NavEvent::Back) if is_focused && ctx.focus.is_editing() => {
-                ctx.focus.exit_edit();
-                ctx.changed = true;
-                None
-            }
-            UiEvent::Nav(NavEvent::Adjust(delta)) if is_focused => {
+        match ctx.handle_edit_nav(is_focused, event) {
+            EditNavAction::Handled => return None,
+            EditNavAction::Adjust(delta) => {
                 let cur = (self.value_fn)(state);
                 let next = cur
                     .saturating_add(i32::from(delta).saturating_mul(self.step))
                     .clamp(self.min, self.max);
-                apply_val(state, next, ctx)
+                return apply_val(state, next, ctx);
             }
+            EditNavAction::Ignored => {}
+        }
+
+        match event {
             UiEvent::Pointer(PointerEvent::PressDown(pos)) if rect.contains(pos) => {
                 self.dragging = true;
                 ctx.focus.set_current(slot);

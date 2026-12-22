@@ -25,7 +25,7 @@ pub mod prelude {
         DefaultInputMapper, DefaultKey, FocusRingStyle, GestureConfig, InputMapper, KeyState,
         NavEvent, PointerEvent, RawInput, SwipeDirection, TouchState, UiEvent,
     };
-    pub use crate::layout::{EventCtx, FlexDirection, LayoutCtx, RenderCtx};
+    pub use crate::layout::{EditNavAction, EventCtx, FlexDirection, LayoutCtx, RenderCtx};
     pub use crate::nav::{LazyRouter, NavStack, Router};
     pub use crate::render::{
         BuiltinFont, DirtyRegion, EufFont, EufFontFamily, FontProvider, GrayscaleFont,
@@ -37,10 +37,11 @@ pub mod prelude {
     };
     pub use crate::theme::{ColorToken, ColorValue, Theme};
     pub use crate::widget::{
-        Button, Canvas, CanvasPaint, CanvasPainter, Carousel, CarouselItems, Checkbox, Column,
-        Container, CustomListView, Divider, DynamicImage, DynamicLabel, Flex, Image, ImageData,
-        ImageFit, ImageFormat, InputMode, KeyAction, Label, ListItemPaint, ListView, Modal, ProgressBar,
-        Radio, RingGauge, Row, Select, Slider, Switch, Tabs, TextBuf, TextInput, TextOverflow,
-        ToastItem, ToastLevel, ToastManager, ToastOverlay, ToastPolicy, VirtualKeyboard, Widget,
+        BottomNav, BottomNavItem, BottomNavView, Button, Canvas, CanvasPaint, CanvasPainter,
+        Carousel, CarouselItems, Checkbox, Column, Container, CustomListView, Divider,
+        DynamicImage, DynamicLabel, Flex, Image, ImageData, ImageFit, ImageFormat, InputMode,
+        KeyAction, Label, ListItemPaint, ListView, Modal, ProgressBar, Radio, RingGauge, Row,
+        Select, Slider, Switch, TabView, Tabs, TextBuf, TextInput, TextOverflow, ToastItem,
+        ToastLevel, ToastManager, ToastOverlay, ToastPolicy, VirtualKeyboard, Widget,
     };
 }

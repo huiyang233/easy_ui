@@ -1,5 +1,6 @@
 //! Built-in widget library and extensible `Widget` trait (users can implement `Widget` to build custom components).
 
+mod bottom_nav;
 mod button;
 mod canvas;
 mod carousel;
@@ -23,6 +24,9 @@ mod text_input;
 mod toast;
 mod traits;
 
+pub use bottom_nav::{
+    BottomNav, BottomNavEntry, BottomNavItem, BottomNavList, BottomNavView, EmptyNavPages,
+};
 pub use button::Button;
 pub use canvas::{Canvas, CanvasPaint, CanvasPainter};
 pub use carousel::{Carousel, CarouselItems};
@@ -41,7 +45,7 @@ pub use ring_gauge::RingGauge;
 pub use select::Select;
 pub use slider::Slider;
 pub use switch::Switch;
-pub use tabs::Tabs;
+pub use tabs::{EmptyTabs, TabEntry, TabList, TabView, Tabs};
 pub use text_input::{TextBuf, TextInput};
 pub use toast::{ToastItem, ToastLevel, ToastManager, ToastOverlay, ToastPolicy};
 pub use traits::Widget;

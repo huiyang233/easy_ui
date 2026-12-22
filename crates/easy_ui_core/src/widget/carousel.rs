@@ -5,8 +5,8 @@ use crate::anim::{Animated, Easing};
 use crate::color::Color;
 use crate::geometry::{Px, Rect, Size};
 use crate::impl_styled;
-use crate::input::{NavEvent, PointerEvent, UiEvent};
-use crate::layout::{EventCtx, LayoutCtx, RenderCtx};
+use crate::input::{PointerEvent, UiEvent};
+use crate::layout::{EditNavAction, EventCtx, LayoutCtx, RenderCtx};
 use crate::render::{Renderer, render_box};
 use crate::style::Style;
 use crate::theme::ColorToken;
@@ -740,27 +740,16 @@ where
                 ctx.consume();
                 self.snap_to(state, next)
             }
-            UiEvent::Nav(NavEvent::Confirm) if is_focused => {
-                if ctx.focus.is_editing() {
-                    ctx.focus.exit_edit();
-                } else {
-                    ctx.focus.enter_edit();
+            _ => match ctx.handle_edit_nav(is_focused, event) {
+                EditNavAction::Handled => None,
+                EditNavAction::Adjust(delta) => {
+                    let next = (active_idx as i32 + i32::from(delta))
+                        .clamp(0, count.saturating_sub(1) as i32) as usize;
+                    ctx.changed = true;
+                    self.snap_to(state, next)
                 }
-                ctx.changed = true;
-                None
-            }
-            UiEvent::Nav(NavEvent::Back) if is_focused && ctx.focus.is_editing() => {
-                ctx.focus.exit_edit();
-                ctx.changed = true;
-                None
-            }
-            UiEvent::Nav(NavEvent::Adjust(delta)) if delta != 0 => {
-                let next = (active_idx as i32 + i32::from(delta))
-                    .clamp(0, count.saturating_sub(1) as i32) as usize;
-                ctx.changed = true;
-                self.snap_to(state, next)
-            }
-            _ => None,
+                EditNavAction::Ignored => None,
+            },
         }
     }
 

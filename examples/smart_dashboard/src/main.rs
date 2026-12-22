@@ -36,7 +36,6 @@ const WIFI_ICON: ImageData<'static> = image!(
     size = (20, 20)
 );
 
-const TABS: &[&str] = &["Overview", "Devices", "Modes"];
 const PROFILES: &[&str] = &["IPS 60Hz (Standard)", "OLED High Contrast", "Low Power 30Hz"];
 const NODES: &[&str] = &[
     "ESP32-C6 Gateway   (-42 dBm)",
@@ -372,21 +371,18 @@ fn build_modes_tab() -> impl Widget<DashboardState, Msg> {
 }
 
 fn build_root() -> impl Widget<DashboardState, Msg> {
-    let tab_content = Router::with_depth(|s: &DashboardState| (s.active_tab, 1))
-        .page(0, build_overview_tab())
-        .page(1, build_devices_tab())
-        .page(2, build_modes_tab());
+    let tabs = TabView::new(|s: &DashboardState| s.active_tab)
+        .gap(10)
+        .on_change_state(|s, idx| s.active_tab = idx)
+        .tab("Overview", build_overview_tab())
+        .tab("Devices", build_devices_tab())
+        .tab("Modes", build_modes_tab());
 
     let page = Column::new()
         .padding(Edges::all(14))
         .gap(10.px())
         .cross_align(CrossAlign::Stretch)
-        .children((
-            build_header(),
-            Tabs::new(TABS, |s: &DashboardState| s.active_tab)
-                .on_change_state(|s, idx| s.active_tab = idx),
-            tab_content,
-        ));
+        .children((build_header(), tabs));
 
     ToastOverlay::new(page, |s: &DashboardState| &s.toasts)
 }

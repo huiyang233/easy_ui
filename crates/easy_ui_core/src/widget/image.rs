@@ -181,7 +181,7 @@ fn compute_target_rect(data: ImageData<'_>, fit: ImageFit, content: Rect) -> Rec
 }
 
 /// Renders `ImageData` into the content area with scaling, tinting, and rounded-corner clipping.
-fn render_image_data<R: Renderer>(
+pub(crate) fn render_image_data<R: Renderer>(
     data: ImageData<'_>,
     fit: ImageFit,
     tint: Option<ColorValue>,
