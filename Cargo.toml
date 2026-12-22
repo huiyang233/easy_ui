@@ -20,7 +20,7 @@ members = [
     "examples/smart_dashboard",
     "examples/spark_desktop_sim",
 ]
-exclude = ["examples/wokwi_esp32c6", "examples/stm32f407_spark"]
+exclude = ["examples/wokwi_esp32c6", "examples/stm32f407_spark", "examples/stm32f407_launcher"]
 
 [workspace.package]
 version = "0.1.0"

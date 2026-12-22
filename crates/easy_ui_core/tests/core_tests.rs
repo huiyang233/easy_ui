@@ -1691,3 +1691,220 @@ fn test_chart_sparkline_spinner_and_page_transition() {
     assert!(app.tick::<DashState, ()>(30));
     assert!(app.tick::<DashState, ()>(300));
 }
+
+#[test]
+fn test_carousel_direct_nav_hides_focus_ring_and_settings_reaches_all_debug_controls() {
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum Page {
+        Home,
+        Launcher,
+        Settings,
+    }
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum Msg {
+        EnterLauncher,
+        OpenApp(usize),
+        Updated,
+    }
+    struct LauncherTestState {
+        page: Page,
+        brightness: i32,
+        debug_enabled: bool,
+        corner: usize,
+        fps: bool,
+        cpu: bool,
+        mem: bool,
+        dark: bool,
+    }
+    impl LauncherTestState {
+        fn route(&self) -> (Page, usize) {
+            match self.page {
+                Page::Home => (Page::Home, 0),
+                Page::Launcher => (Page::Launcher, 1),
+                Page::Settings => (Page::Settings, 2),
+            }
+        }
+    }
+
+    const CORNERS: &[&str] = &["TopLeft", "TopRight", "BottomLeft", "BottomRight"];
+
+    let home = Column::new().children((Button::new("Enter").on_click(Msg::EnterLauncher),));
+    let launcher = Carousel::new()
+        .height(176.px())
+        .direct_nav(true)
+        .on_activate(Msg::OpenApp)
+        .children((Label::new("Wi-Fi"), Label::new("Settings"), Label::new("Album")));
+    let settings = Column::new()
+        .overflow(Overflow::Auto(Axis::Vertical))
+        .gap(6.px())
+        .children((
+            Label::new("Brightness"),
+            Slider::new(|s: &LauncherTestState| s.brightness, 10, 100)
+                .step(5)
+                .on_change_state(|s, v| s.brightness = v),
+            Label::new("Debug"),
+            Switch::new(|s: &LauncherTestState| s.debug_enabled)
+                .label("Enable Debug")
+                .on_toggle_state(|s, v| s.debug_enabled = v)
+                .on_toggle(|_| Msg::Updated),
+            Select::new(CORNERS, |s: &LauncherTestState| s.corner)
+                .on_change_state(|s, i| s.corner = i),
+            Switch::new(|s: &LauncherTestState| s.fps)
+                .label("FPS")
+                .on_toggle_state(|s, v| s.fps = v),
+            Switch::new(|s: &LauncherTestState| s.cpu)
+                .label("CPU")
+                .on_toggle_state(|s, v| s.cpu = v),
+            Switch::new(|s: &LauncherTestState| s.mem)
+                .label("MEM")
+                .on_toggle_state(|s, v| s.mem = v),
+            Switch::new(|s: &LauncherTestState| s.dark)
+                .label("Dark")
+                .on_toggle_state(|s, v| s.dark = v),
+        ));
+
+    let router = Router::with_depth(LauncherTestState::route)
+        .page(Page::Home, home)
+        .page(Page::Launcher, launcher)
+        .page(Page::Settings, settings);
+
+    let mut state = LauncherTestState {
+        page: Page::Home,
+        brightness: 80,
+        debug_enabled: true,
+        corner: 3,
+        fps: true,
+        cpu: true,
+        mem: true,
+        dark: true,
+    };
+    let mut app = App::new(router, Theme::dark());
+    let mut renderer = MockRenderer::new(240, 216);
+
+    // 1. Home page: Confirm enters Launcher
+    assert!(app.render(&state, &mut renderer).is_ok());
+    assert_eq!(
+        app.handle_event(&mut state, UiEvent::Nav(NavEvent::Confirm)),
+        Some(Msg::EnterLauncher)
+    );
+    state.page = Page::Launcher;
+
+    // 2. Launcher page (direct_nav Carousel): focus ring disappears completely,
+    //    Next slides directly to Settings (idx 1), Confirm opens Settings without edit mode!
+    assert!(app.render(&state, &mut renderer).is_ok());
+    assert_eq!(app.handle_event(&mut state, UiEvent::Nav(NavEvent::Next)), None);
+    let _ = app.tick::<LauncherTestState, Msg>(300);
+    assert_eq!(
+        app.handle_event(&mut state, UiEvent::Nav(NavEvent::Confirm)),
+        Some(Msg::OpenApp(1))
+    );
+    state.page = Page::Settings;
+
+    // 3. Settings page: focus cleanly visits Slider (0) -> Enable Debug (1) -> Corner (2) -> FPS (3) -> CPU (4) -> MEM (5) -> Dark (6)
+    assert!(app.render(&state, &mut renderer).is_ok());
+    // Step from Slider (0) to Enable Debug (1) and toggle it
+    app.handle_event(&mut state, UiEvent::Nav(NavEvent::Next));
+    assert_eq!(
+        app.handle_event(&mut state, UiEvent::Nav(NavEvent::Confirm)),
+        Some(Msg::Updated)
+    );
+    assert!(!state.debug_enabled);
+
+    // Step past Corner (2) to FPS (3), CPU (4), MEM (5), Dark (6) and toggle each
+    app.handle_event(&mut state, UiEvent::Nav(NavEvent::Next)); // 2: Corner
+    app.handle_event(&mut state, UiEvent::Nav(NavEvent::Next)); // 3: FPS
+    app.handle_event(&mut state, UiEvent::Nav(NavEvent::Confirm));
+    assert!(!state.fps);
+
+    app.handle_event(&mut state, UiEvent::Nav(NavEvent::Next)); // 4: CPU
+    app.handle_event(&mut state, UiEvent::Nav(NavEvent::Confirm));
+    assert!(!state.cpu);
+
+    app.handle_event(&mut state, UiEvent::Nav(NavEvent::Next)); // 5: MEM
+    app.handle_event(&mut state, UiEvent::Nav(NavEvent::Confirm));
+    assert!(!state.mem);
+
+    app.handle_event(&mut state, UiEvent::Nav(NavEvent::Next)); // 6: Dark
+    app.handle_event(&mut state, UiEvent::Nav(NavEvent::Confirm));
+    assert!(!state.dark);
+}
+
+#[test]
+fn test_render_band_preserves_focus_cursor_across_culled_upper_widgets() {
+    use core::cell::RefCell;
+    use std::rc::Rc;
+
+    struct ProbeWidget {
+        seen_slots: Rc<RefCell<Vec<usize>>>,
+        style: Style,
+    }
+    impl ProbeWidget {
+        fn new(seen_slots: Rc<RefCell<Vec<usize>>>) -> Self {
+            Self {
+                seen_slots,
+                style: Style::new(),
+            }
+        }
+    }
+    impl Styled for ProbeWidget {
+        fn style_mut(&mut self) -> &mut Style {
+            &mut self.style
+        }
+        fn style_ref(&self) -> &Style {
+            &self.style
+        }
+    }
+    impl Widget<(), ()> for ProbeWidget {
+        fn widget_style(&self) -> &Style {
+            &self.style
+        }
+        fn measure(&self, _state: &(), _available: Size, _ctx: &LayoutCtx<'_>) -> Size {
+            Size::new(200, 120)
+        }
+        fn focus_count(&self, _state: &()) -> usize {
+            2
+        }
+        fn render<R: Renderer>(
+            &mut self,
+            _state: &(),
+            rect: Rect,
+            ctx: &mut RenderCtx<'_, '_, R>,
+        ) -> Result<(), R::Error> {
+            self.seen_slots.borrow_mut().push(ctx.focus_cursor);
+            let _ = ctx.next_focus_slot(rect);
+            let _ = ctx.next_focus_slot(rect);
+            Ok(())
+        }
+    }
+
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    // Top row has 3 focusable widgets (slots 0, 1, 2) at y=0..30; ProbeWidget starts below at y=60..180
+    let top_row = Row::new().height(30.px()).children((
+        Button::new("A"),
+        Button::new("B"),
+        Button::new("C"),
+    ));
+    let spacer = Label::new("spacer").height(30.px());
+    let probe = ProbeWidget::new(Rc::clone(&seen));
+    let root = Column::new().children((top_row, spacer, probe));
+
+    let mut app = App::new(root, Theme::dark());
+    let mut renderer = MockRenderer::new(240, 240);
+
+    // Render 8 horizontal bands of 30px (simulating STM32F407 Ping-Pong DMA strips)
+    for band in 0..8u32 {
+        let y = (band * 30) as i32;
+        let band_rect = Rect::new(0, y, 240, 30);
+        assert!(app.render_band(&(), &mut renderer, band_rect, band == 7).is_ok());
+    }
+
+    // On EVERY band where ProbeWidget rendered (band 0 + bands intersecting y=60..180),
+    // its starting `focus_cursor` MUST be 3 (never 0 when `top_row` is culled!).
+    let slots = seen.borrow();
+    assert!(slots.len() >= 4, "expected probe to render on multiple bands, got {:?}", *slots);
+    assert!(
+        slots.iter().all(|&s| s == 3),
+        "expected all band focus_cursors == 3, got {:?}",
+        *slots
+    );
+}

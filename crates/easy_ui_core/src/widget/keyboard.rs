@@ -216,6 +216,8 @@ pub struct VirtualKeyboard {
     pub page: TextKbPage,
     /// Currently highlighted key index for encoder navigation.
     pub selected_idx: usize,
+    /// Optional custom keyboard overlay height in pixels (defaults to 168px text / 176px numeric).
+    pub height: Option<u16>,
 }
 
 impl VirtualKeyboard {
@@ -226,7 +228,15 @@ impl VirtualKeyboard {
             mode,
             page: TextKbPage::Lower,
             selected_idx: 0,
+            height: None,
         }
+    }
+
+    /// Sets a custom overlay height in pixels (clamped to at least 72px).
+    #[must_use]
+    pub const fn with_height(mut self, height: u16) -> Self {
+        self.height = Some(height);
+        self
     }
 
     /// Returns the 4 key rows for the current keyboard layout.
@@ -277,9 +287,15 @@ impl VirtualKeyboard {
     /// Computes the keyboard overlay panel rectangle at the bottom of the screen.
     #[must_use]
     pub const fn panel_rect(&self, viewport: Size) -> Rect {
-        let kb_h = match self.mode {
-            InputMode::Text => 168u32,
-            InputMode::Numeric => 176u32,
+        let kb_h = match self.height {
+            Some(custom) => {
+                let c = custom as u32;
+                if c < 72 { 72 } else { c }
+            }
+            None => match self.mode {
+                InputMode::Text => 168u32,
+                InputMode::Numeric => 176u32,
+            },
         };
         let h = if kb_h > viewport.height {
             viewport.height
@@ -294,6 +310,11 @@ impl VirtualKeyboard {
         )
     }
 
+    #[inline]
+    const fn spacing(panel_h: u32) -> (u32, u32) {
+        if panel_h <= 128 { (3, 3) } else { (6, 4) }
+    }
+
     /// Hit-tests which virtual key corresponds to a pointer coordinate.
     #[must_use]
     pub fn hit_test(&self, viewport: Size, pos: Point) -> Option<(usize, KeyAction)> {
@@ -302,8 +323,7 @@ impl VirtualKeyboard {
             return None;
         }
         let rows = self.rows();
-        let pad = 6u32;
-        let gap = 4u32;
+        let (pad, gap) = Self::spacing(panel.size.height);
         let inner_w = panel.size.width.saturating_sub(pad.saturating_mul(2));
         let inner_h = panel.size.height.saturating_sub(pad.saturating_mul(2));
         let row_h = inner_h.saturating_sub(gap.saturating_mul(3)) / 4;
@@ -353,8 +373,7 @@ impl VirtualKeyboard {
         )?;
 
         let rows = self.rows();
-        let pad = 6u32;
-        let gap = 4u32;
+        let (pad, gap) = Self::spacing(panel.size.height);
         let inner_w = panel.size.width.saturating_sub(pad.saturating_mul(2));
         let inner_h = panel.size.height.saturating_sub(pad.saturating_mul(2));
         let row_h = inner_h.saturating_sub(gap.saturating_mul(3)) / 4;

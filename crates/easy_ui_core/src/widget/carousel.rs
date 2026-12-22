@@ -5,7 +5,7 @@ use crate::anim::{Animated, Easing};
 use crate::color::Color;
 use crate::geometry::{Px, Rect, Size};
 use crate::impl_styled;
-use crate::input::{PointerEvent, UiEvent};
+use crate::input::{NavEvent, PointerEvent, UiEvent};
 use crate::layout::{EditNavAction, EventCtx, LayoutCtx, RenderCtx};
 use crate::render::{Renderer, render_box};
 use crate::style::Style;
@@ -309,8 +309,10 @@ pub struct Carousel<State, Msg, Items = EmptyChildren> {
     side_scale_permille: u16,
     side_opacity: u8,
     show_dots: bool,
+    direct_nav: bool,
     on_change: Option<fn(usize) -> Msg>,
     on_change_state: Option<fn(&mut State, usize)>,
+    on_activate: Option<fn(usize) -> Msg>,
     pos_fp: Animated<i32>,
     dragging: bool,
     drag_start_fp: i32,
@@ -329,8 +331,10 @@ impl<State, Msg> Carousel<State, Msg, EmptyChildren> {
             side_scale_permille: 780,
             side_opacity: 130,
             show_dots: true,
+            direct_nav: false,
             on_change: None,
             on_change_state: None,
+            on_activate: None,
             pos_fp: Animated::new(0, 260, Easing::EaseOutCubic),
             dragging: false,
             drag_start_fp: 0,
@@ -360,8 +364,10 @@ impl<State, Msg, Items> Carousel<State, Msg, Items> {
             side_scale_permille: self.side_scale_permille,
             side_opacity: self.side_opacity,
             show_dots: self.show_dots,
+            direct_nav: self.direct_nav,
             on_change: self.on_change,
             on_change_state: self.on_change_state,
+            on_activate: self.on_activate,
             pos_fp: self.pos_fp,
             dragging: self.dragging,
             drag_start_fp: self.drag_start_fp,
@@ -380,8 +386,10 @@ impl<State, Msg, Items> Carousel<State, Msg, Items> {
             side_scale_permille: self.side_scale_permille,
             side_opacity: self.side_opacity,
             show_dots: self.show_dots,
+            direct_nav: self.direct_nav,
             on_change: self.on_change,
             on_change_state: self.on_change_state,
+            on_activate: self.on_activate,
             pos_fp: self.pos_fp,
             dragging: self.dragging,
             drag_start_fp: self.drag_start_fp,
@@ -428,6 +436,23 @@ impl<State, Msg, Items> Carousel<State, Msg, Items> {
     #[must_use]
     pub const fn show_dots(mut self, show: bool) -> Self {
         self.show_dots = show;
+        self
+    }
+
+    /// Enables direct navigation mode: `Prev` / `Next` immediately slide between cards and
+    /// `Confirm` triggers [`Self::on_activate`] without requiring focus cycling or edit mode.
+    /// Ideal for full-screen launcher/app-picker pages where the carousel is the primary control.
+    #[must_use]
+    pub const fn direct_nav(mut self, enabled: bool) -> Self {
+        self.direct_nav = enabled;
+        self
+    }
+
+    /// Binds a strongly-typed message emitted when the centered card is activated
+    /// (via `Confirm` in [`Self::direct_nav`] mode, or clicking the centered card).
+    #[must_use]
+    pub const fn on_activate(mut self, f: fn(usize) -> Msg) -> Self {
+        self.on_activate = Some(f);
         self
     }
 
@@ -545,7 +570,12 @@ where
             return 0;
         }
         let active = self.active_index();
-        1usize.saturating_add(self.items.item_focus_count(active, state))
+        let inner = self.items.item_focus_count(active, state);
+        if self.direct_nav {
+            inner
+        } else {
+            1usize.saturating_add(inner)
+        }
     }
 
     fn render<R: Renderer>(
@@ -556,7 +586,7 @@ where
     ) -> Result<(), R::Error> {
         let inherited = ctx.inherited.inherit(&self.style);
         let count = self.items.item_count();
-        if !inherited.disabled && count > 0 {
+        if !inherited.disabled && count > 0 && !self.direct_nav {
             let _ = ctx.next_focus_slot(rect);
         }
 
@@ -635,7 +665,11 @@ where
         if inherited.disabled || count == 0 {
             return None;
         }
-        let (slot, is_focused) = ctx.next_focus_slot();
+        let (slot, is_focused) = if self.direct_nav {
+            (0, false)
+        } else {
+            ctx.next_focus_slot()
+        };
         let content = rect.inset(self.style.padding);
         let cur_fp = self.pos_fp.current();
         let active_idx = self.active_index();
@@ -715,6 +749,13 @@ where
                 ctx.consume();
                 self.snap_to(state, idx)
             }
+            // Clicking the centered card activates it when `on_activate` is bound
+            UiEvent::Pointer(PointerEvent::Click(pos))
+                if active_rect.contains(pos) && self.on_activate.is_some() =>
+            {
+                ctx.consume();
+                self.on_activate.map(|f| f(active_idx))
+            }
             // Clicking a left/right side card snaps it to center
             UiEvent::Pointer(PointerEvent::Click(pos))
                 if content.contains(pos) && !active_rect.contains(pos) =>
@@ -775,8 +816,42 @@ where
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
     ) -> (bool, Option<Msg>) {
-        self.items
-            .handle_items_overlay_event(state, rect, event, ctx)
+        let (consumed, msg) = self
+            .items
+            .handle_items_overlay_event(state, rect, event, ctx);
+        if consumed || msg.is_some() {
+            return (consumed, msg);
+        }
+
+        if self.direct_nav
+            && self.style.disabled != Some(true)
+            && !ctx.focus.is_editing()
+            && self.items.item_count() > 0
+        {
+            let count = self.items.item_count();
+            let active_idx = self.active_index();
+            match event {
+                UiEvent::Nav(NavEvent::Next) => {
+                    let next = active_idx.saturating_add(1).min(count.saturating_sub(1));
+                    ctx.changed = true;
+                    ctx.consume();
+                    return (true, self.snap_to(state, next));
+                }
+                UiEvent::Nav(NavEvent::Prev) => {
+                    let prev = active_idx.saturating_sub(1);
+                    ctx.changed = true;
+                    ctx.consume();
+                    return (true, self.snap_to(state, prev));
+                }
+                UiEvent::Nav(NavEvent::Confirm) => {
+                    ctx.consume();
+                    return (true, self.on_activate.map(|f| f(active_idx)));
+                }
+                _ => {}
+            }
+        }
+
+        (false, None)
     }
 }
 

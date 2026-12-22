@@ -379,11 +379,15 @@ fn render_one_child<State, Msg, R: Renderer, W: Widget<State, Msg>>(
         &layout_ctx,
     );
 
-    // Off-band culling: skip rendering subtrees outside the active raster clip band
-    // (on subsequent bands focus was already reported on band 0; on band 0 only skip non-focusable subtrees)
+    // Off-band culling: skip rendering subtrees outside the active raster clip band,
+    // while ALWAYS keeping `ctx.focus_cursor` synchronized on subsequent bands so widgets
+    // in lower bands receive their exact global focus slot index.
     if rect.intersect(ctx.renderer.raster_clip()).is_empty()
         && (ctx.is_subsequent_band || widget.focus_count(state) == 0)
     {
+        if ctx.is_subsequent_band {
+            ctx.focus_cursor = ctx.focus_cursor.saturating_add(widget.focus_count(state));
+        }
         return Ok(());
     }
 

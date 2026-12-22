@@ -94,6 +94,7 @@ impl FocusManager {
         if total == 0 {
             self.current = 0;
             self.target_rect = None;
+            self.has_initialized_rect = false;
         } else if self.current >= total {
             self.current = total.saturating_sub(1);
         }

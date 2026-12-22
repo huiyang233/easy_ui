@@ -261,8 +261,9 @@ where
         rect: Rect,
         ctx: &mut RenderCtx<'_, '_, R>,
     ) -> Result<(), R::Error> {
-        // Off-band culling for subsequent bands (focus was already registered on band 0)
+        // Off-band culling for subsequent bands: keep `focus_cursor` synchronized for lower bands
         if ctx.is_subsequent_band && rect.intersect(ctx.renderer.raster_clip()).is_empty() {
+            ctx.focus_cursor = ctx.focus_cursor.saturating_add(self.focus_count(state));
             return Ok(());
         }
 

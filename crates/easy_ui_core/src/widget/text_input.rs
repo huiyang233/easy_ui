@@ -154,6 +154,13 @@ impl<'a, State, Msg: Copy, const N: usize> TextInput<'a, State, Msg, N> {
         self
     }
 
+    /// Set a custom height for the floating soft keyboard overlay (e.g., `116.px()` on 240x240 screens).
+    #[must_use]
+    pub const fn keyboard_height(mut self, height: crate::geometry::Px) -> Self {
+        self.keyboard.height = Some(height.0);
+        self
+    }
+
     /// Set placeholder text shown when empty.
     #[must_use]
     pub const fn placeholder(mut self, text: &'a str) -> Self {
