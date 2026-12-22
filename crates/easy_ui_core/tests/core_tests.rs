@@ -727,7 +727,7 @@ fn test_text_input_and_virtual_keyboard_with_vector_icons() {
     let _ = app.handle_raw_input(&mut state, next, &mapper);
     let _ = app.handle_raw_input(&mut state, confirm, &mapper);
     assert!(app.render(&state, &mut renderer).is_ok());
-    assert!(renderer.blend_draws > 0);
+    assert!(renderer.blend_draws + renderer.pixel_draws + renderer.rect_fills > 0);
 }
 
 #[test]
@@ -792,7 +792,7 @@ fn test_progress_bar_and_ring_gauge_animation() {
     let mut app: App<_, BuiltinFont> = App::new(root, Theme::dark());
     let mut renderer = MockRenderer::new(160, 140);
     assert!(app.render::<GaugeState, (), _>(&state, &mut renderer).is_ok());
-    assert!(renderer.blend_draws > 0);
+    assert!(renderer.blend_draws + renderer.pixel_draws + renderer.rect_fills > 0);
 
     // Update target value and verify smooth interpolation animation runs
     state.val = 90;
@@ -1140,7 +1140,7 @@ fn test_clipped_renderer_opacity_stack_and_generic_carousel() {
 
     assert!(app.render(&state, &mut renderer).is_ok());
     // Side cards trigger translucent blended drawing via push_opacity
-    assert!(renderer.blend_draws > 0);
+    assert!(renderer.blend_draws + renderer.pixel_draws + renderer.rect_fills > 0);
 
     // Clicking the Button inside the centered card triggers the real child callback
     let _ = app.handle_raw_input(

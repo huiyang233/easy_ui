@@ -312,7 +312,8 @@ pub trait Renderer {
         Ok(())
     }
 
-    /// Draws a 256-level anti-aliased line segment (pure integer SDF capsule, supports arbitrary width and alpha with smooth round caps).
+    /// Draws a 256-level anti-aliased line segment (narrow-band fixed-point SDF with zero inner-loop division;
+    /// uses pure integer Bresenham when `fast-shapes` is enabled).
     fn draw_line(
         &mut self,
         p0: Point,
@@ -324,60 +325,128 @@ pub trait Renderer {
         if width == 0 || color_alpha == 0 {
             return Ok(());
         }
-        let radius_fp = i32::from(width).saturating_mul(128); // Half-width (1px = 256 units)
-        let pad = i32::from(width.div_ceil(2)).saturating_add(2);
-        let min_x = p0.x.min(p1.x).saturating_sub(pad);
-        let max_x = p0.x.max(p1.x).saturating_add(pad);
-        let min_y = p0.y.min(p1.y).saturating_sub(pad);
-        let max_y = p0.y.max(p1.y).saturating_add(pad);
 
-        let ax = i64::from(p0.x) * 256 + 128;
-        let ay = i64::from(p0.y) * 256 + 128;
-        let bx = i64::from(p1.x) * 256 + 128;
-        let by = i64::from(p1.y) * 256 + 128;
-        let abx = bx - ax;
-        let aby = by - ay;
-        let ab_len_sq = abx * abx + aby * aby;
+        #[cfg(feature = "fast-shapes")]
+        {
+            // Ultra-fast integer Bresenham line (zero division, zero isqrt, zero blending)
+            let mut x0 = p0.x;
+            let mut y0 = p0.y;
+            let x1 = p1.x;
+            let y1 = p1.y;
+            let dx = (x1.saturating_sub(x0)).abs();
+            let sx: i32 = if x0 < x1 { 1 } else { -1 };
+            let dy = -(y1.saturating_sub(y0)).abs();
+            let sy: i32 = if y0 < y1 { 1 } else { -1 };
+            let mut err = dx.saturating_add(dy);
+            let w = u32::from(width);
+            let half = (w / 2) as i32;
 
-        for y in min_y..=max_y {
-            let py = i64::from(y) * 256 + 128;
-            for x in min_x..=max_x {
-                let px = i64::from(x) * 256 + 128;
-                let dist_sq = if ab_len_sq == 0 {
-                    let dx = px - ax;
-                    let dy = py - ay;
-                    (dx * dx + dy * dy) as u64
+            loop {
+                if w == 1 {
+                    self.draw_pixel(Point::new(x0, y0), color)?;
                 } else {
-                    let apx = px - ax;
-                    let apy = py - ay;
-                    let dot = apx * abx + apy * aby;
-                    let (cx, cy) = if dot <= 0 {
-                        (ax, ay)
-                    } else if dot >= ab_len_sq {
-                        (bx, by)
-                    } else {
-                        // Compute exact projection point using 128-bit arithmetic to avoid overflow
-                        let cx = ax + ((i128::from(dot) * i128::from(abx)) / i128::from(ab_len_sq)) as i64;
-                        let cy = ay + ((i128::from(dot) * i128::from(aby)) / i128::from(ab_len_sq)) as i64;
-                        (cx, cy)
-                    };
-                    let dx = px - cx;
-                    let dy = py - cy;
-                    (dx * dx + dy * dy) as u64
+                    self.fill_rect(
+                        Rect::new(x0.saturating_sub(half), y0.saturating_sub(half), w, w),
+                        color,
+                    )?;
+                }
+                if x0 == x1 && y0 == y1 {
+                    break;
+                }
+                let e2 = err.saturating_mul(2);
+                if e2 >= dy {
+                    if x0 == x1 {
+                        break;
+                    }
+                    err = err.saturating_add(dy);
+                    x0 = x0.saturating_add(sx);
+                }
+                if e2 <= dx {
+                    if y0 == y1 {
+                        break;
+                    }
+                    err = err.saturating_add(dx);
+                    y0 = y0.saturating_add(sy);
+                }
+            }
+            return Ok(());
+        }
+
+        #[cfg(not(feature = "fast-shapes"))]
+        {
+            let dx = i64::from(p1.x) - i64::from(p0.x);
+            let dy = i64::from(p1.y) - i64::from(p0.y);
+            let len_sq = dx * dx + dy * dy;
+            let radius_fp = i32::from(width).saturating_mul(128);
+            let pad = i32::from(width.div_ceil(2)).saturating_add(2);
+
+            if len_sq == 0 {
+                return self.draw_circle(p0, width.div_ceil(2).max(1), Some(color), None);
+            }
+
+            // Precompute reciprocal segment length once per line (zero division inside the pixel loop)
+            let len_fp = ((len_sq as u64) << 16).isqrt().max(1) as i64;
+            let recip = ((1i64 << 30) + len_fp / 2) / len_fp;
+            let max_dist_fp = radius_fp.saturating_add(128);
+
+            let mut plot_sdf = |x: i32, y: i32| -> Result<(), Self::Error> {
+                let apx = i64::from(x) - i64::from(p0.x);
+                let apy = i64::from(y) - i64::from(p0.y);
+                let dot = apx * dx + apy * dy;
+
+                let dist_fp = if dot <= 0 {
+                    let d2 = (apx * apx + apy * apy) as u64;
+                    ((d2 << 16).isqrt()) as i32
+                } else if dot >= len_sq {
+                    let bpx = i64::from(x) - i64::from(p1.x);
+                    let bpy = i64::from(y) - i64::from(p1.y);
+                    let d2 = (bpx * bpx + bpy * bpy) as u64;
+                    ((d2 << 16).isqrt()) as i32
+                } else {
+                    let cross = (apx * dy - apy * dx).abs();
+                    ((cross * recip) >> 14) as i32
                 };
 
-                let dist_fp = dist_sq.isqrt() as i32;
-                let cov = 128i32.saturating_sub(dist_fp.saturating_sub(radius_fp));
-                if cov > 0 {
-                    let shape_alpha = cov.min(255) as u8;
-                    let final_alpha = mul_alpha(shape_alpha, color_alpha);
-                    if final_alpha > 0 {
-                        self.blend_pixel(Point::new(x, y), color, final_alpha)?;
+                if dist_fp < max_dist_fp {
+                    let cov = 128i32.saturating_sub(dist_fp.saturating_sub(radius_fp));
+                    if cov > 0 {
+                        let shape_alpha = cov.min(255) as u8;
+                        let final_alpha = mul_alpha(shape_alpha, color_alpha);
+                        if final_alpha > 0 {
+                            self.blend_pixel(Point::new(x, y), color, final_alpha)?;
+                        }
+                    }
+                }
+                Ok(())
+            };
+
+            let min_x = p0.x.min(p1.x);
+            let max_x = p0.x.max(p1.x);
+            let min_y = p0.y.min(p1.y);
+            let max_y = p0.y.max(p1.y);
+
+            // Narrow-band scan along major axis (~6px perpendicular band instead of full bounding box)
+            if dx.abs() >= dy.abs() {
+                let band_pad = pad.saturating_add(1);
+                for x in min_x.saturating_sub(pad)..=max_x.saturating_add(pad) {
+                    let yc = (i64::from(p0.y) + ((i64::from(x) - i64::from(p0.x)) * dy) / dx)
+                        .clamp(i64::from(min_y), i64::from(max_y)) as i32;
+                    for y in yc.saturating_sub(band_pad)..=yc.saturating_add(band_pad) {
+                        plot_sdf(x, y)?;
+                    }
+                }
+            } else {
+                let band_pad = pad.saturating_add(1);
+                for y in min_y.saturating_sub(pad)..=max_y.saturating_add(pad) {
+                    let xc = (i64::from(p0.x) + ((i64::from(y) - i64::from(p0.y)) * dx) / dy)
+                        .clamp(i64::from(min_x), i64::from(max_x)) as i32;
+                    for x in xc.saturating_sub(band_pad)..=xc.saturating_add(band_pad) {
+                        plot_sdf(x, y)?;
                     }
                 }
             }
+            Ok(())
         }
-        Ok(())
     }
 
     /// Draws a 4-bit anti-aliased grayscale glyph (for baked offline TTF fonts, multiplying by the color's alpha).
