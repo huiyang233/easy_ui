@@ -9,8 +9,8 @@ EXTRA_ARGS=("$@")
 publish_crate() {
     local pkg="$1"
     echo "==> Publishing ${pkg}..."
-    cargo publish -p "${pkg}" "${EXTRA_ARGS[@]}"
-    if [[ ! " ${EXTRA_ARGS[*]} " =~ " --dry-run " ]]; then
+    cargo publish -p "${pkg}" ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}
+    if [[ " ${EXTRA_ARGS[*]-} " != *" --dry-run "* ]]; then
         echo "Waiting 20s for crates.io index propagation..."
         sleep 20
     fi
