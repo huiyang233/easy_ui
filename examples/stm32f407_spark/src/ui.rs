@@ -7,27 +7,37 @@ pub const SCREEN_WIDTH: u32 = 240;
 /// Physical LCD height (240 px).
 pub const SCREEN_HEIGHT: u32 = 240;
 
+#[cfg(feature = "euf-font")]
 const UI_FONT_BYTES: &[u8] = include_bytes!("../assets/ui_14.euf");
 
-/// Zero-copy `.euf` font provider with automatic fallback to `BuiltinFont`.
+/// Font provider: uses crisp 8x8 `BuiltinFont` by default, or 4-bit AA `.euf` with `--features euf-font`.
 pub enum SparkFont {
     /// 4-bit anti-aliased `STHeiti Medium` 14px font stored in Flash (`0 RAM`).
+    #[cfg(feature = "euf-font")]
     Euf(EufFont<'static>),
-    /// Built-in 8x8 fallback font.
+    /// Built-in 8x8 1-bit ASCII bitmap font (ultra-fast `draw_pixel` only).
     Fallback(BuiltinFont),
 }
 
 impl SparkFont {
-    /// Loads the embedded `STHeiti Medium` 14px `.euf` font (zero copy, zero panic).
+    /// Loads the configured font provider (`BuiltinFont` by default, `.euf` when `euf-font` is enabled).
     #[must_use]
     pub fn load() -> Self {
-        EufFont::parse(UI_FONT_BYTES).map_or(Self::Fallback(BuiltinFont), Self::Euf)
+        #[cfg(feature = "euf-font")]
+        {
+            EufFont::parse(UI_FONT_BYTES).map_or(Self::Fallback(BuiltinFont), Self::Euf)
+        }
+        #[cfg(not(feature = "euf-font"))]
+        {
+            Self::Fallback(BuiltinFont)
+        }
     }
 }
 
 impl FontProvider for SparkFont {
     fn line_height(&self, font: FontId) -> u16 {
         match self {
+            #[cfg(feature = "euf-font")]
             Self::Euf(f) => f.line_height(),
             Self::Fallback(f) => f.line_height(font),
         }
@@ -35,6 +45,7 @@ impl FontProvider for SparkFont {
 
     fn advance_x(&self, font: FontId, ch: char) -> Option<u16> {
         match self {
+            #[cfg(feature = "euf-font")]
             Self::Euf(f) => f.advance_x(font, ch),
             Self::Fallback(f) => f.advance_x(font, ch),
         }
@@ -47,6 +58,7 @@ impl FontProvider for SparkFont {
         f: &mut dyn FnMut(GrayscaleGlyph<'_>),
     ) -> bool {
         match self {
+            #[cfg(feature = "euf-font")]
             Self::Euf(euf) => euf.with_glyph(font, ch, f),
             Self::Fallback(b) => b.with_glyph(font, ch, f),
         }
@@ -195,9 +207,10 @@ fn build_header(wifi_icon: ImageData<'static>) -> impl Widget<DashboardState, Ms
         .children((
             Row::new().gap(4.px()).cross_align(CrossAlign::Center).children((
                 Image::new(wifi_icon).tint(ColorToken::Primary),
-                Label::new("星火仪表盘").text_token(ColorToken::Text),
+                Label::new(if cfg!(feature = "euf-font") { "星火仪表盘" } else { "Easy UI" })
+                    .text_token(ColorToken::Text),
             )),
-            Button::new("换肤")
+            Button::new(if cfg!(feature = "euf-font") { "换肤" } else { "Theme" })
                 .bg(ColorToken::Surface)
                 .text_token(ColorToken::Text)
                 .border(1, ColorToken::Border)
@@ -245,10 +258,16 @@ fn build_overview_tab() -> impl Widget<DashboardState, Msg> {
                 .cross_align(CrossAlign::Stretch)
                 .children((
                     Switch::new(|s: &DashboardState| s.wifi_enabled)
-                        .label("异步遥测流")
+                        .label(if cfg!(feature = "euf-font") { "异步遥测流" } else { "Async Stream" })
                         .on_toggle_state(|s, v| {
                             s.wifi_enabled = v;
-                            s.toasts.info(if v { "异步遥测已开启" } else { "异步遥测已暂停" });
+                            s.toasts.info(if cfg!(feature = "euf-font") {
+                                if v { "异步遥测已开启" } else { "异步遥测已暂停" }
+                            } else if v {
+                                "Stream ON"
+                            } else {
+                                "Stream OFF"
+                            });
                         }),
                     Slider::new(|s: &DashboardState| s.backlight, 0, 100)
                         .step(10)
@@ -261,7 +280,7 @@ fn build_overview_tab() -> impl Widget<DashboardState, Msg> {
                         .fill_area(false)
                         .height(24.px()),
                 )),
-            Button::new("立即异步同步")
+            Button::new(if cfg!(feature = "euf-font") { "立即异步同步" } else { "Async Sync Now" })
                 .radius(6)
                 .padding(Edges::xy(10, 5))
                 .on_click(Msg::TriggerAsyncSync),

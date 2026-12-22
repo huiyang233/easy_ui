@@ -5,6 +5,10 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 description = "Full-async Embassy STM32F407ZGT6 (RT-Thread Spark V1) Smart Dashboard example for Easy UI"
 
+[features]
+default = []
+euf-font = []
+
 [dependencies]
 easy_ui_core = { path = "../../crates/easy_ui_core", features = ["perf-overlay"] }
 easy_ui_soft = { path = "../../crates/easy_ui_soft" }
