@@ -4,8 +4,8 @@ use crate::anim::{Animatable, Animated, Easing};
 use crate::color::Color;
 use crate::geometry::{Point, Rect, Size};
 use crate::impl_styled;
-use crate::input::{PointerEvent, UiEvent};
-use crate::layout::{EditNavAction, EventCtx, LayoutCtx, RenderCtx};
+use crate::input::{NavEvent, PointerEvent, UiEvent};
+use crate::layout::{EventCtx, LayoutCtx, RenderCtx};
 use crate::render::Renderer;
 use crate::style::Style;
 use crate::theme::ColorToken;
@@ -167,26 +167,24 @@ impl<State, Msg> Widget<State, Msg> for Switch<'_, State, Msg> {
         let (slot, is_focused) = ctx.next_focus_slot();
         let next_val = !(self.checked_fn)(state);
 
-        match ctx.handle_edit_nav(is_focused, event) {
-            EditNavAction::Handled => return None,
-            EditNavAction::Adjust(_) => {
+        match event {
+            // Encoder / keyboard: single Confirm press toggles directly without edit mode
+            UiEvent::Nav(NavEvent::Confirm) if is_focused => {
                 if let Some(f) = self.on_toggle_state {
                     f(state, next_val);
                 }
                 ctx.changed = true;
-                return self.on_toggle.map(|f| f(next_val));
+                ctx.consume();
+                self.on_toggle.map(|f| f(next_val))
             }
-            EditNavAction::Ignored => {}
-        }
-
-        match event {
-            // Touch: clicking toggles directly without entering edit mode
+            // Touch: clicking toggles directly
             UiEvent::Pointer(PointerEvent::Click(pos)) if rect.contains(pos) => {
                 ctx.focus.set_current(slot);
                 if let Some(f) = self.on_toggle_state {
                     f(state, next_val);
                 }
                 ctx.changed = true;
+                ctx.consume();
                 self.on_toggle.map(|f| f(next_val))
             }
             _ => None,

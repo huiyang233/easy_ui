@@ -511,14 +511,12 @@ fn test_form_widgets_edit_mode_floating_select_and_modal() {
         pressed: false,
     };
 
-    // 1. Switch edit mode
-    assert_eq!(app.handle_raw_input(&mut state, enc_confirm, &mapper), None);
+    // 1. Switch toggles directly on single Confirm press
     assert_eq!(
-        app.handle_raw_input(&mut state, enc_next, &mapper),
+        app.handle_raw_input(&mut state, enc_confirm, &mapper),
         Some(FormMsg::Switch(true))
     );
     state.on = true;
-    assert_eq!(app.handle_raw_input(&mut state, enc_confirm, &mapper), None);
 
     // 2. Slider edit mode
     assert_eq!(app.handle_raw_input(&mut state, enc_next, &mapper), None);
