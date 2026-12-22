@@ -587,6 +587,179 @@ pub trait Renderer {
         Ok(())
     }
 
+    /// Draws a 4-bit anti-aliased grayscale glyph clipped to `clip`.
+    ///
+    /// Framebuffer backends can override this to blit directly into pixel rows without per-pixel
+    /// clip checks or color conversions.
+    fn draw_grayscale_glyph_clipped(
+        &mut self,
+        origin: Point,
+        glyph: GrayscaleGlyph<'_>,
+        color: Color,
+        clip: Rect,
+    ) -> Result<(), Self::Error> {
+        let color_alpha = color.alpha();
+        let w = usize::from(glyph.width);
+        let h = usize::from(glyph.height);
+        if color_alpha == 0 || w == 0 || h == 0 {
+            return Ok(());
+        }
+        let glyph_rect = Rect::new(
+            origin.x,
+            origin.y,
+            u32::from(glyph.width),
+            u32::from(glyph.height),
+        );
+        if glyph_rect.intersect(clip).is_empty() {
+            return Ok(());
+        }
+        let mut x = 0usize;
+        let mut y = 0usize;
+        for &byte in glyph.data {
+            if byte == 0 {
+                x = x.saturating_add(2);
+                while x >= w {
+                    x = x.saturating_sub(w);
+                    y = y.saturating_add(1);
+                }
+                if y >= h {
+                    break;
+                }
+                continue;
+            }
+            let hi = (byte >> 4) & 0x0F;
+            if hi != 0 {
+                let pt = Point::new(
+                    origin.x.saturating_add(x as i32),
+                    origin.y.saturating_add(y as i32),
+                );
+                if clip.contains(pt) {
+                    let alpha = mul_alpha(hi.saturating_mul(17), color_alpha);
+                    if alpha == 255 {
+                        self.draw_pixel(pt, color)?;
+                    } else if alpha > 0 {
+                        self.blend_pixel(pt, color, alpha)?;
+                    }
+                }
+            }
+            x = x.saturating_add(1);
+            if x >= w {
+                x = 0;
+                y = y.saturating_add(1);
+                if y >= h {
+                    break;
+                }
+            }
+            let lo = byte & 0x0F;
+            if lo != 0 {
+                let pt = Point::new(
+                    origin.x.saturating_add(x as i32),
+                    origin.y.saturating_add(y as i32),
+                );
+                if clip.contains(pt) {
+                    let alpha = mul_alpha(lo.saturating_mul(17), color_alpha);
+                    if alpha == 255 {
+                        self.draw_pixel(pt, color)?;
+                    } else if alpha > 0 {
+                        self.blend_pixel(pt, color, alpha)?;
+                    }
+                }
+            }
+            x = x.saturating_add(1);
+            if x >= w {
+                x = 0;
+                y = y.saturating_add(1);
+                if y >= h {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Draws a single line of built-in 8x8 bitmap text clipped to `clip`.
+    ///
+    /// Framebuffer backends can override this for direct row-buffer writes without per-pixel
+    /// clip checks or color conversions.
+    fn draw_text_clipped(
+        &mut self,
+        origin: Point,
+        text: &str,
+        font: FontId,
+        color: Color,
+        clip: Rect,
+    ) -> Result<(), Self::Error> {
+        let scale = BuiltinFontMeasurer::scale(font) as i32;
+        let line_h = 8i32.saturating_mul(scale);
+        if origin.y >= clip.bottom() || origin.y.saturating_add(line_h) <= clip.top() {
+            return Ok(());
+        }
+        if scale == 1 {
+            let mut cursor_x = origin.x;
+            for ch in text.chars() {
+                if cursor_x >= clip.right() {
+                    break;
+                }
+                if cursor_x.saturating_add(8) > clip.left() {
+                    let bitmap = glyph_8x8(ch);
+                    for (row_idx, &row_bits) in bitmap.iter().enumerate() {
+                        if row_bits == 0 {
+                            continue;
+                        }
+                        let py = origin.y.saturating_add(row_idx as i32);
+                        if py < clip.top() || py >= clip.bottom() {
+                            continue;
+                        }
+                        for col_idx in 0..8i32 {
+                            if (row_bits & (0x80 >> col_idx)) != 0 {
+                                let px = cursor_x.saturating_add(col_idx);
+                                if px >= clip.left() && px < clip.right() {
+                                    self.draw_pixel(Point::new(px, py), color)?;
+                                }
+                            }
+                        }
+                    }
+                }
+                cursor_x = cursor_x.saturating_add(8);
+            }
+            Ok(())
+        } else {
+            // 2x scaling with clip bounds check on each cell
+            let step_x = line_h;
+            let mut cursor_x = origin.x;
+            for ch in text.chars() {
+                if cursor_x >= clip.right() {
+                    break;
+                }
+                if cursor_x.saturating_add(step_x) > clip.left() {
+                    let bitmap = glyph_8x8(ch);
+                    for (r, &row_bits) in bitmap.iter().enumerate() {
+                        if row_bits == 0 {
+                            continue;
+                        }
+                        let base_y = origin.y.saturating_add((r as i32).saturating_mul(scale));
+                        for c in 0..8i32 {
+                            if (row_bits & (0x80 >> c)) != 0 {
+                                let cell = Rect::new(
+                                    cursor_x.saturating_add(c.saturating_mul(scale)),
+                                    base_y,
+                                    scale as u32,
+                                    scale as u32,
+                                )
+                                .intersect(clip);
+                                if !cell.is_empty() {
+                                    self.fill_rect(cell, color)?;
+                                }
+                            }
+                        }
+                    }
+                }
+                cursor_x = cursor_x.saturating_add(step_x);
+            }
+            Ok(())
+        }
+    }
+
     /// Draws a single line of text (the built-in 8x8 font automatically enables diagonal edge anti-aliasing at 2x scale).
     fn draw_text(
         &mut self,
@@ -970,6 +1143,86 @@ impl<R: Renderer, const DEPTH: usize> Renderer for ClippedRenderer<'_, R, DEPTH>
                 for x in clipped.left()..clipped.right() {
                     self.inner.blend_pixel(Point::new(x, y), color, eff)?;
                 }
+            }
+            Ok(())
+        }
+    }
+
+    fn draw_grayscale_glyph(
+        &mut self,
+        origin: Point,
+        glyph: GrayscaleGlyph<'_>,
+        color: Color,
+    ) -> Result<(), Self::Error> {
+        let opacity = self.effective_opacity;
+        if opacity == 0 {
+            return Ok(());
+        }
+        let glyph_rect = Rect::new(
+            origin.x,
+            origin.y,
+            u32::from(glyph.width),
+            u32::from(glyph.height),
+        );
+        let clip = self.effective_clip;
+        if glyph_rect.intersect(clip).is_empty() {
+            return Ok(());
+        }
+        let eff_color = if opacity == 255 {
+            color
+        } else {
+            Color::rgba(color.r, color.g, color.b, mul_alpha(color.a, opacity))
+        };
+        self.inner
+            .draw_grayscale_glyph_clipped(origin, glyph, eff_color, clip)
+    }
+
+    fn draw_text(
+        &mut self,
+        origin: Point,
+        text: &str,
+        font: FontId,
+        color: Color,
+    ) -> Result<(), Self::Error> {
+        let opacity = self.effective_opacity;
+        if opacity == 0 {
+            return Ok(());
+        }
+        let scale = BuiltinFontMeasurer::scale(font) as i32;
+        let line_h = 8i32.saturating_mul(scale);
+        let clip = self.effective_clip;
+        if origin.y >= clip.bottom() || origin.y.saturating_add(line_h) <= clip.top() {
+            return Ok(());
+        }
+        if opacity == 255 && scale == 1 {
+            self.inner
+                .draw_text_clipped(origin, text, font, color, clip)
+        } else {
+            // Fall back to per-pixel opacity blending via self
+            let step_x = line_h;
+            let mut cursor_x = origin.x;
+            for ch in text.chars() {
+                let bitmap = glyph_8x8(ch);
+                for (row_idx, &row_bits) in bitmap.iter().enumerate() {
+                    if row_bits == 0 {
+                        continue;
+                    }
+                    let py = origin.y.saturating_add((row_idx as i32).saturating_mul(scale));
+                    for col_idx in 0..8i32 {
+                        if (row_bits & (0x80 >> col_idx)) != 0 {
+                            let px = cursor_x.saturating_add(col_idx.saturating_mul(scale));
+                            if scale == 1 {
+                                self.draw_pixel(Point::new(px, py), color)?;
+                            } else {
+                                self.fill_rect(
+                                    Rect::new(px, py, scale as u32, scale as u32),
+                                    color,
+                                )?;
+                            }
+                        }
+                    }
+                }
+                cursor_x = cursor_x.saturating_add(step_x);
             }
             Ok(())
         }

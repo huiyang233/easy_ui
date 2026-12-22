@@ -75,7 +75,7 @@ static STRIP_BUF_A: StaticCell<[u16; STRIP_PIXELS]> = StaticCell::new();
 #[cfg(feature = "strip-dma")]
 static STRIP_BUF_B: StaticCell<[u16; STRIP_PIXELS]> = StaticCell::new();
 
-/// Renders a full frame via Ping-Pong Dual-Strip + STM32F407 hardware DMA2:
+/// Renders only the dirty horizontal strips via Ping-Pong Dual-Strip + STM32F407 hardware DMA2:
 /// while DMA2 streams strip N-1 to FSMC, the CPU renders strip N into the alternate buffer in parallel.
 #[cfg(feature = "strip-dma")]
 fn render_frame_ping_pong<Root, F>(
@@ -90,11 +90,17 @@ fn render_frame_ping_pong<Root, F>(
 {
     let w = u32::from(LCD_WIDTH);
     let h = u32::from(LCD_HEIGHT);
-    let mut y = 0u32;
+    let bbox = app.dirty_region().bounding_box(Size::new(w, h));
+    if bbox.is_empty() {
+        return;
+    }
+    let first_y = ((bbox.top().max(0) as u32) / STRIP_HEIGHT).saturating_mul(STRIP_HEIGHT);
+    let end_y = (bbox.bottom().max(0) as u32).min(h);
+    let mut y = first_y;
     let mut use_a = true;
-    while y < h {
+    while y < end_y {
         let band_h = STRIP_HEIGHT.min(h.saturating_sub(y));
-        let is_last = y.saturating_add(band_h) >= h;
+        let is_last = y.saturating_add(band_h) >= end_y;
         let active_buf: &mut [u16] = if use_a { &mut buf_a[..] } else { &mut buf_b[..] };
         let band_rect = Rect::new(0, y as i32, w, band_h);
         {

@@ -312,6 +312,31 @@ async fn main(_spawner: Spawner) {
     bench_full_cpu("TextPage", &mut text_app, &mut state, &mut lcd, fb, false);
     bench_strip_dma("TextPage", 40, &mut text_app, &mut state, &mut lcd, fb, false);
 
+    // 5. Partial Dirty-Band Update (only bottom 240x40 strip invalidated, e.g. progress/badge update)
+    {
+        state.active_tab = 0;
+        let w = u32::from(LCD_WIDTH);
+        let h = u32::from(LCD_HEIGHT);
+        let strip_h = 40u32;
+        let strip_px = (w as usize) * (strip_h as usize);
+        let band_rect = Rect::new(0, 200, w, strip_h);
+        let mut total_sum = 0u64;
+        for _ in 0..ITERS {
+            let t0 = Instant::now();
+            app.invalidate_rect(band_rect);
+            {
+                let mut strip = Rgb565StripFramebuffer::new_be(&mut fb[..strip_px], w, h, 200, strip_h);
+                let Ok(()) = app.render_band(&state, &mut strip, band_rect, true);
+            }
+            lcd.start_dma_band(band_rect, &fb[..strip_px]);
+            lcd.wait_dma();
+            total_sum += t0.elapsed().as_micros();
+        }
+        let avg = (total_sum / u64::from(ITERS)) as u32;
+        let fps = 1_000_000u32.checked_div(avg).unwrap_or(0);
+        info!("[Dirty1B]  Home 240x40   | total={}us ({} FPS)", avg, fps);
+    }
+
     info!("=== BENCHMARK DONE ===");
     loop {
         cortex_m::asm::wfi();

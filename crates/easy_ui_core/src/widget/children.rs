@@ -20,8 +20,11 @@ pub struct ChildPair<Head, Tail> {
     pub tail: Tail,
 }
 
-/// Aggregated Flex main-axis measurement results.
-#[derive(Clone, Copy, Debug, Default)]
+/// Maximum number of direct Flex children whose measured sizes are cached per frame.
+pub(crate) const MAX_CACHED_CHILDREN: usize = 12;
+
+/// Aggregated Flex main-axis measurement results (also caches up to 12 direct child sizes).
+#[derive(Clone, Copy, Debug)]
 pub struct FlowMetrics {
     /// Number of flow-layout children.
     pub flow_count: usize,
@@ -31,6 +34,23 @@ pub struct FlowMetrics {
     pub max_cross: u32,
     /// Sum of `flex_grow` weights across all flow children.
     pub total_grow: u32,
+    /// Total direct children visited (flow + absolute).
+    pub(crate) child_count: usize,
+    /// Cached measured `(width, height)` for each direct child (`(u16::MAX, u16::MAX)` = uncached).
+    pub(crate) child_sizes: [(u16, u16); MAX_CACHED_CHILDREN],
+}
+
+impl Default for FlowMetrics {
+    fn default() -> Self {
+        Self {
+            flow_count: 0,
+            base_main: 0,
+            max_cross: 0,
+            total_grow: 0,
+            child_count: 0,
+            child_sizes: [(u16::MAX, u16::MAX); MAX_CACHED_CHILDREN],
+        }
+    }
 }
 
 /// Operations on static child widget lists.
@@ -59,6 +79,8 @@ pub trait ChildList<State, Msg> {
         extra_per_grow: u32,
         scroll_offset: i32,
         cursor_main: &mut i32,
+        child_sizes: &[(u16, u16)],
+        child_idx: &mut usize,
         ctx: &mut RenderCtx<'_, '_, R>,
         focused_span: &mut Option<(i32, i32)>,
     ) -> Result<(), R::Error>;
@@ -125,6 +147,8 @@ impl<State, Msg> ChildList<State, Msg> for EmptyChildren {
         _extra_per_grow: u32,
         _scroll_offset: i32,
         _cursor_main: &mut i32,
+        _child_sizes: &[(u16, u16)],
+        _child_idx: &mut usize,
         _ctx: &mut RenderCtx<'_, '_, R>,
         _focused_span: &mut Option<(i32, i32)>,
     ) -> Result<(), R::Error> {
@@ -179,9 +203,17 @@ fn accumulate_widget_metrics<State, Msg, W: Widget<State, Msg>>(
     ctx: &LayoutCtx<'_>,
     metrics: &mut FlowMetrics,
 ) {
+    let slot = metrics.child_count;
+    metrics.child_count = metrics.child_count.saturating_add(1);
     let style = widget.widget_style();
     if matches!(style.position, Position::Flow) {
         let child_size = widget.measure(state, available, ctx);
+        if let Some(cell) = metrics.child_sizes.get_mut(slot)
+            && child_size.width < u32::from(u16::MAX)
+            && child_size.height < u32::from(u16::MAX)
+        {
+            *cell = (child_size.width as u16, child_size.height as u16);
+        }
         let w = style.width.resolve(available.width).unwrap_or(child_size.width);
         let h = style.height.resolve(available.height).unwrap_or(child_size.height);
         metrics.flow_count = metrics.flow_count.saturating_add(1);
@@ -210,19 +242,22 @@ fn compute_child_rect<State, Msg, W: Widget<State, Msg>>(
     extra_per_grow: u32,
     scroll_offset: i32,
     cursor_main: &mut i32,
+    cached_measured: Option<Size>,
     layout_ctx: &LayoutCtx<'_>,
 ) -> (Rect, Option<(i32, i32)>) {
     let style = widget.widget_style();
     match style.position {
         Position::Absolute { x, y } => {
-            let measured = widget.measure(state, content_rect.size, layout_ctx);
+            let measured = cached_measured
+                .unwrap_or_else(|| widget.measure(state, content_rect.size, layout_ctx));
             let w = style.width.resolve(content_rect.size.width).unwrap_or(measured.width);
             let h = style.height.resolve(content_rect.size.height).unwrap_or(measured.height);
             let rect = Rect::from_origin_size(content_rect.origin.offset(x, y), Size::new(w, h));
             (rect, None)
         }
         Position::Flow => {
-            let measured = widget.measure(state, content_rect.size, layout_ctx);
+            let measured = cached_measured
+                .unwrap_or_else(|| widget.measure(state, content_rect.size, layout_ctx));
             let grow_extra = u32::from(style.flex_grow).saturating_mul(extra_per_grow);
 
             let (w, h, main_len) = match dir {
@@ -311,9 +346,20 @@ fn render_one_child<State, Msg, R: Renderer, W: Widget<State, Msg>>(
     extra_per_grow: u32,
     scroll_offset: i32,
     cursor_main: &mut i32,
+    child_sizes: &[(u16, u16)],
+    child_idx: &mut usize,
     ctx: &mut RenderCtx<'_, '_, R>,
     focused_span: &mut Option<(i32, i32)>,
 ) -> Result<(), R::Error> {
+    let slot = *child_idx;
+    *child_idx = child_idx.saturating_add(1);
+    let cached_measured = child_sizes.get(slot).and_then(|&(w, h)| {
+        if w != u16::MAX && h != u16::MAX {
+            Some(Size::new(u32::from(w), u32::from(h)))
+        } else {
+            None
+        }
+    });
     let layout_ctx = LayoutCtx {
         theme: ctx.theme,
         inherited: ctx.inherited,
@@ -329,8 +375,17 @@ fn render_one_child<State, Msg, R: Renderer, W: Widget<State, Msg>>(
         extra_per_grow,
         scroll_offset,
         cursor_main,
+        cached_measured,
         &layout_ctx,
     );
+
+    // Off-band culling: skip rendering subtrees outside the active raster clip band
+    // (on subsequent bands focus was already reported on band 0; on band 0 only skip non-focusable subtrees)
+    if rect.intersect(ctx.renderer.raster_clip()).is_empty()
+        && (ctx.is_subsequent_band || widget.focus_count(state) == 0)
+    {
+        return Ok(());
+    }
 
     let before_cursor = ctx.focus_cursor;
     widget.render(state, rect, ctx)?;
@@ -374,6 +429,7 @@ fn handle_one_child_event<State, Msg, W: Widget<State, Msg>>(
         extra_per_grow,
         scroll_offset,
         cursor_main,
+        None,
         &layout_ctx,
     );
     widget.handle_event(state, rect, event, ctx)
@@ -412,6 +468,8 @@ where
         extra_per_grow: u32,
         scroll_offset: i32,
         cursor_main: &mut i32,
+        child_sizes: &[(u16, u16)],
+        child_idx: &mut usize,
         ctx: &mut RenderCtx<'_, '_, R>,
         focused_span: &mut Option<(i32, i32)>,
     ) -> Result<(), R::Error> {
@@ -424,6 +482,8 @@ where
             extra_per_grow,
             scroll_offset,
             cursor_main,
+            child_sizes,
+            child_idx,
             ctx,
             focused_span,
         )?;
@@ -437,6 +497,8 @@ where
             extra_per_grow,
             scroll_offset,
             cursor_main,
+            child_sizes,
+            child_idx,
             ctx,
             focused_span,
         )
@@ -553,6 +615,8 @@ macro_rules! impl_child_list_tuple {
                 extra_per_grow: u32,
                 scroll_offset: i32,
                 cursor_main: &mut i32,
+                child_sizes: &[(u16, u16)],
+                child_idx: &mut usize,
                 ctx: &mut RenderCtx<'_, '_, R>,
                 focused_span: &mut Option<(i32, i32)>,
             ) -> Result<(), R::Error> {
@@ -567,6 +631,8 @@ macro_rules! impl_child_list_tuple {
                         extra_per_grow,
                         scroll_offset,
                         cursor_main,
+                        child_sizes,
+                        child_idx,
                         ctx,
                         focused_span,
                     )?;

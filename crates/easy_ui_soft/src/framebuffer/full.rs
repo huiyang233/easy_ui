@@ -4,7 +4,10 @@ use core::convert::Infallible;
 
 use easy_ui_core::color::{Color, Rgb565};
 use easy_ui_core::geometry::{Point, Rect, Size};
-use easy_ui_core::render::Renderer;
+use easy_ui_core::render::{GrayscaleGlyph, Renderer};
+use easy_ui_core::style::FontId;
+
+use super::{blit_grayscale_glyph_rgb565, blit_text_8x8_rgb565, fill_u16_fast};
 
 /// 32-bit `0x00RRGGBB` framebuffer renderer (directly compatible with desktop `softbuffer` and 32-bit LCD framebuffers, with built-in pixel-level dirty-rect tracking).
 pub struct Rgb32Framebuffer<'a> {
@@ -151,6 +154,22 @@ impl<'a> Rgb565Framebuffer<'a> {
     }
 
     #[inline]
+    fn mark_dirty_rect(&mut self, rect: Rect) {
+        if rect.left() < self.dirty_min_x {
+            self.dirty_min_x = rect.left();
+        }
+        if rect.top() < self.dirty_min_y {
+            self.dirty_min_y = rect.top();
+        }
+        if rect.right() > self.dirty_max_x {
+            self.dirty_max_x = rect.right();
+        }
+        if rect.bottom() > self.dirty_max_y {
+            self.dirty_max_y = rect.bottom();
+        }
+    }
+
+    #[inline]
     fn mark_dirty_point(&mut self, x: i32, y: i32) {
         if x < self.dirty_min_x {
             self.dirty_min_x = x;
@@ -277,21 +296,63 @@ impl Renderer for Rgb565Framebuffer<'_> {
             let start = row_start.saturating_add(x0);
             let end = row_start.saturating_add(x1);
             if let Some(row) = self.buffer.get_mut(start..end) {
-                row.fill(raw);
+                fill_u16_fast(row, raw);
             }
         }
-        if clipped.left() < self.dirty_min_x {
-            self.dirty_min_x = clipped.left();
-        }
-        if clipped.top() < self.dirty_min_y {
-            self.dirty_min_y = clipped.top();
-        }
-        if clipped.right() > self.dirty_max_x {
-            self.dirty_max_x = clipped.right();
-        }
-        if clipped.bottom() > self.dirty_max_y {
-            self.dirty_max_y = clipped.bottom();
+        self.mark_dirty_rect(clipped);
+        Ok(())
+    }
+
+    fn draw_grayscale_glyph_clipped(
+        &mut self,
+        origin: Point,
+        glyph: GrayscaleGlyph<'_>,
+        color: Color,
+        clip: Rect,
+    ) -> Result<(), Self::Error> {
+        let touched = blit_grayscale_glyph_rgb565(
+            self.buffer,
+            self.size.width as usize,
+            0,
+            self.size.height,
+            self.big_endian,
+            origin,
+            glyph,
+            color,
+            clip,
+        );
+        if !touched.is_empty() {
+            self.mark_dirty_rect(touched);
         }
         Ok(())
+    }
+
+    fn draw_text_clipped(
+        &mut self,
+        origin: Point,
+        text: &str,
+        font: FontId,
+        color: Color,
+        clip: Rect,
+    ) -> Result<(), Self::Error> {
+        if let Some(touched) = blit_text_8x8_rgb565(
+            self.buffer,
+            self.size.width as usize,
+            0,
+            self.size.height,
+            self.big_endian,
+            origin,
+            text,
+            font,
+            color,
+            clip,
+        ) {
+            if !touched.is_empty() {
+                self.mark_dirty_rect(touched);
+            }
+            Ok(())
+        } else {
+            self.draw_text(origin, text, font, color)
+        }
     }
 }

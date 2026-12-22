@@ -6,5 +6,6 @@
 pub mod framebuffer;
 
 pub use framebuffer::{
-    Rgb32Framebuffer, Rgb565Framebuffer, Rgb565StripFramebuffer, render_rgb565_strips,
+    Rgb32Framebuffer, Rgb565Framebuffer, Rgb565StripFramebuffer, render_rgb565_dirty_strips,
+    render_rgb565_strips,
 };

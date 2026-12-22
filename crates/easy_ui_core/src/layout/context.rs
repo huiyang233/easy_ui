@@ -59,6 +59,10 @@ pub struct RenderCtx<'a, 'r, R: Renderer> {
     pub focus: &'a mut FocusManager,
     /// Focus slot cursor incremented during traversal.
     pub focus_cursor: usize,
+    /// Monotonic frame identifier (shared across all bands of the same frame for layout caching).
+    pub frame_id: u16,
+    /// `true` on bands 1..N of a multi-band frame (focus was already collected on band 0).
+    pub is_subsequent_band: bool,
 }
 
 impl<'a, 'r, R: Renderer> RenderCtx<'a, 'r, R> {

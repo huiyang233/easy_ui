@@ -7,8 +7,35 @@ use crate::layout::{EventCtx, FlexDirection, LayoutCtx, RenderCtx, ScrollState};
 use crate::render::{Renderer, render_box};
 use crate::style::{MainAlign, Style};
 use crate::theme::ColorToken;
-use crate::widget::children::{ChildList, ChildPair, EmptyChildren};
+use crate::widget::children::{ChildList, ChildPair, EmptyChildren, MAX_CACHED_CHILDREN};
 use crate::widget::traits::Widget;
+
+/// Per-frame layout cache stored inside `Flex` to eliminate redundant `measure()` calls
+/// both within a single frame (distribution + child rect pass) and across multi-band strip renders.
+#[derive(Clone, Copy, Debug)]
+struct FlexLayoutCache {
+    frame_id: u16,
+    content_size: Size,
+    total_main: u32,
+    start_offset: i32,
+    eff_gap: u32,
+    extra_per_grow: u32,
+    child_sizes: [(u16, u16); MAX_CACHED_CHILDREN],
+}
+
+impl FlexLayoutCache {
+    const fn empty() -> Self {
+        Self {
+            frame_id: 0,
+            content_size: Size::ZERO,
+            total_main: 0,
+            start_offset: 0,
+            eff_gap: 0,
+            extra_per_grow: 0,
+            child_sizes: [(u16::MAX, u16::MAX); MAX_CACHED_CHILDREN],
+        }
+    }
+}
 
 /// Flex layout container (supports `Position::Absolute` children, `.children((...))` tuples, and `Overflow` scrolling).
 #[derive(Clone, Debug)]
@@ -17,6 +44,7 @@ pub struct Flex<Children = EmptyChildren> {
     children: Children,
     scroll: ScrollState,
     style: Style,
+    layout_cache: FlexLayoutCache,
 }
 
 /// Vertical Flex layout constructor.
@@ -32,6 +60,7 @@ impl Column {
             children: EmptyChildren,
             scroll: ScrollState::new(),
             style: Style::new(),
+            layout_cache: FlexLayoutCache::empty(),
         }
     }
 }
@@ -49,6 +78,7 @@ impl Row {
             children: EmptyChildren,
             scroll: ScrollState::new(),
             style: Style::new(),
+            layout_cache: FlexLayoutCache::empty(),
         }
     }
 }
@@ -83,6 +113,7 @@ impl<Children> Flex<Children> {
             },
             scroll: self.scroll,
             style: self.style,
+            layout_cache: FlexLayoutCache::empty(),
         }
     }
 }
@@ -96,6 +127,7 @@ impl Flex<EmptyChildren> {
             children,
             scroll: self.scroll,
             style: self.style,
+            layout_cache: FlexLayoutCache::empty(),
         }
     }
 }
@@ -103,12 +135,12 @@ impl Flex<EmptyChildren> {
 impl_styled!(Flex<Children>, style);
 
 impl<Children> Flex<Children> {
-    fn compute_distribution<State, Msg>(
+    fn compute_distribution_with_sizes<State, Msg>(
         &self,
         state: &State,
         content_size: Size,
         ctx: &LayoutCtx<'_>,
-    ) -> (u32, i32, u32, u32)
+    ) -> (u32, i32, u32, u32, [(u16, u16); MAX_CACHED_CHILDREN])
     where
         Children: ChildList<State, Msg>,
     {
@@ -129,7 +161,13 @@ impl<Children> Flex<Children> {
         let free_space = available_main.saturating_sub(total_content_main);
 
         if let Some(extra_per_grow) = free_space.checked_div(metrics.total_grow) {
-            (total_content_main, 0, gap, extra_per_grow)
+            (
+                total_content_main,
+                0,
+                gap,
+                extra_per_grow,
+                metrics.child_sizes,
+            )
         } else {
             let (start_offset, effective_gap) = match self.style.main_align {
                 MainAlign::Start => (0, gap),
@@ -145,8 +183,28 @@ impl<Children> Flex<Children> {
                     }
                 }
             };
-            (total_content_main, start_offset, effective_gap, 0)
+            (
+                total_content_main,
+                start_offset,
+                effective_gap,
+                0,
+                metrics.child_sizes,
+            )
         }
+    }
+
+    fn compute_distribution<State, Msg>(
+        &self,
+        state: &State,
+        content_size: Size,
+        ctx: &LayoutCtx<'_>,
+    ) -> (u32, i32, u32, u32)
+    where
+        Children: ChildList<State, Msg>,
+    {
+        let (total, start, gap, grow, _) =
+            self.compute_distribution_with_sizes(state, content_size, ctx);
+        (total, start, gap, grow)
     }
 }
 
@@ -203,17 +261,45 @@ where
         rect: Rect,
         ctx: &mut RenderCtx<'_, '_, R>,
     ) -> Result<(), R::Error> {
+        // Off-band culling for subsequent bands (focus was already registered on band 0)
+        if ctx.is_subsequent_band && rect.intersect(ctx.renderer.raster_clip()).is_empty() {
+            return Ok(());
+        }
+
         let content_rect = render_box(ctx.renderer, rect, &self.style, ctx.theme)?;
         let prev_inherited = ctx.inherited;
         ctx.inherited = ctx.inherited.inherit(&self.style);
 
-        let layout_ctx = LayoutCtx {
-            theme: ctx.theme,
-            inherited: ctx.inherited,
-            fonts: ctx.fonts,
-        };
-        let (total_main, start_offset, eff_gap, extra_per_grow) =
-            self.compute_distribution(state, content_rect.size, &layout_ctx);
+        let (total_main, start_offset, eff_gap, extra_per_grow, child_sizes) =
+            if self.layout_cache.frame_id == ctx.frame_id
+                && self.layout_cache.content_size == content_rect.size
+            {
+                (
+                    self.layout_cache.total_main,
+                    self.layout_cache.start_offset,
+                    self.layout_cache.eff_gap,
+                    self.layout_cache.extra_per_grow,
+                    self.layout_cache.child_sizes,
+                )
+            } else {
+                let layout_ctx = LayoutCtx {
+                    theme: ctx.theme,
+                    inherited: ctx.inherited,
+                    fonts: ctx.fonts,
+                };
+                let (tm, so, eg, epg, sizes) =
+                    self.compute_distribution_with_sizes(state, content_rect.size, &layout_ctx);
+                self.layout_cache = FlexLayoutCache {
+                    frame_id: ctx.frame_id,
+                    content_size: content_rect.size,
+                    total_main: tm,
+                    start_offset: so,
+                    eff_gap: eg,
+                    extra_per_grow: epg,
+                    child_sizes: sizes,
+                };
+                (tm, so, eg, epg, sizes)
+            };
 
         let viewport_main = match self.direction {
             FlexDirection::Column => content_rect.size.height,
@@ -224,6 +310,7 @@ where
 
         let pushed = ctx.renderer.push_clip(content_rect);
         let mut cursor_main = start_offset;
+        let mut child_idx = 0usize;
         let mut focused_span = None;
         self.children.render_children(
             state,
@@ -234,6 +321,8 @@ where
             extra_per_grow,
             self.scroll.current_offset(),
             &mut cursor_main,
+            &child_sizes,
+            &mut child_idx,
             ctx,
             &mut focused_span,
         )?;

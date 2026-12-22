@@ -24,6 +24,8 @@ pub struct App<Root, F: FontProvider = BuiltinFont> {
     fonts: F,
     viewport: Size,
     dirty_region: DirtyRegion<8>,
+    frame_id: u16,
+    in_band_frame: bool,
     #[cfg(feature = "perf-overlay")]
     perf_config: PerfOverlayConfig,
     #[cfg(feature = "perf-overlay")]
@@ -45,6 +47,8 @@ impl<Root> App<Root, BuiltinFont> {
             fonts: BuiltinFont,
             viewport: Size::ZERO,
             dirty_region: DirtyRegion::full(),
+            frame_id: 1,
+            in_band_frame: false,
             #[cfg(feature = "perf-overlay")]
             perf_config: PerfOverlayConfig::none(),
             #[cfg(feature = "perf-overlay")]
@@ -72,6 +76,8 @@ impl<Root, F: FontProvider> App<Root, F> {
             fonts,
             viewport: Size::ZERO,
             dirty_region: DirtyRegion::full(),
+            frame_id: 1,
+            in_band_frame: false,
             #[cfg(feature = "perf-overlay")]
             perf_config: PerfOverlayConfig::none(),
             #[cfg(feature = "perf-overlay")]
@@ -381,11 +387,12 @@ impl<Root, F: FontProvider> App<Root, F> {
 
         let mut flushed = self.dirty_region;
         self.dirty_region.clear();
+        self.in_band_frame = false;
         let rects_len = flushed.resolve(vp).len();
 
         for i in 0..rects_len {
             if let Some(&clip_rect) = flushed.as_slice().get(i) {
-                self.render_clipped(state, renderer, clip_rect, i + 1 == rects_len)?;
+                self.render_clipped(state, renderer, clip_rect, i > 0, i + 1 == rects_len)?;
             }
         }
         Ok(flushed)
@@ -407,7 +414,9 @@ impl<Root, F: FontProvider> App<Root, F> {
     {
         let vp = renderer.viewport();
         self.viewport = vp;
-        self.render_clipped(state, renderer, band_rect, is_last_band)?;
+        let is_subsequent = self.in_band_frame;
+        self.render_clipped(state, renderer, band_rect, is_subsequent, is_last_band)?;
+        self.in_band_frame = !is_last_band;
         if is_last_band {
             self.dirty_region.clear();
         }
@@ -426,8 +435,9 @@ impl<Root, F: FontProvider> App<Root, F> {
     {
         let vp = renderer.viewport();
         self.viewport = vp;
+        self.in_band_frame = false;
         let root_rect = Rect::from_origin_size(Point::ZERO, vp);
-        self.render_clipped(state, renderer, root_rect, true)?;
+        self.render_clipped(state, renderer, root_rect, false, true)?;
         self.dirty_region.clear();
         Ok(())
     }
@@ -437,6 +447,7 @@ impl<Root, F: FontProvider> App<Root, F> {
         state: &State,
         renderer: &mut R,
         clip_rect: Rect,
+        is_subsequent_band: bool,
         record_fps: bool,
     ) -> Result<(), R::Error>
     where
@@ -446,8 +457,14 @@ impl<Root, F: FontProvider> App<Root, F> {
         let vp = renderer.viewport();
         let root_rect = Rect::from_origin_size(Point::ZERO, vp);
 
-        self.focus.set_total(self.root.focus_count(state));
-        self.focus.begin_frame();
+        if !is_subsequent_band {
+            self.frame_id = self.frame_id.wrapping_add(1);
+            if self.frame_id == 0 {
+                self.frame_id = 1;
+            }
+            self.focus.set_total(self.root.focus_count(state));
+            self.focus.begin_frame();
+        }
 
         let mut clipped = ClippedRenderer::new(renderer);
         if clip_rect != root_rect {
@@ -464,6 +481,8 @@ impl<Root, F: FontProvider> App<Root, F> {
                 renderer: &mut clipped,
                 focus: &mut self.focus,
                 focus_cursor: 0,
+                frame_id: self.frame_id,
+                is_subsequent_band,
             };
             self.root.render(state, root_rect, &mut ctx)?;
             self.root.render_overlay(state, root_rect, &mut ctx)?;

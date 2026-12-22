@@ -36,13 +36,22 @@ struct EufEntry {
     data_offset: u32,
 }
 
+const ASCII_START: u32 = 0x20;
+const ASCII_END: u32 = 0x7E;
+const ASCII_COUNT: usize = (ASCII_END - ASCII_START + 1) as usize; // 95 printable ASCII chars
+
 /// Zero-copy `.euf` single-size font view (borrows `&'a [u8]` directly from Flash).
+///
+/// Pre-indexes printable ASCII (`0x20..=0x7E`) in an O(1) 190-byte lookup table at `parse()` time,
+/// while non-ASCII codepoints (e.g. CJK) use O(log N) binary search.
 #[derive(Clone, Copy, Debug)]
 pub struct EufFont<'a> {
     bytes: &'a [u8],
     line_height: u16,
     glyph_count: usize,
     data_pool_start: usize,
+    ascii_idx: [u16; ASCII_COUNT],
+    ascii_end_idx: usize,
 }
 
 impl<'a> EufFont<'a> {
@@ -60,11 +69,35 @@ impl<'a> EufFont<'a> {
         if data_pool_start > bytes.len() {
             return None;
         }
+
+        // Build O(1) direct index for printable ASCII (entries are sorted ascending by codepoint)
+        let mut ascii_idx = [u16::MAX; ASCII_COUNT];
+        let mut ascii_end_idx = 0usize;
+        let scan_limit = glyph_count.min(u16::MAX as usize);
+        for idx in 0..scan_limit {
+            let start = EUF_HEADER_SIZE.saturating_add(idx.saturating_mul(EUF_ENTRY_SIZE));
+            let Some(cp) = read_u32_le(bytes, start) else {
+                break;
+            };
+            if cp > ASCII_END {
+                break;
+            }
+            if cp >= ASCII_START {
+                let slot = (cp - ASCII_START) as usize;
+                if let Some(cell) = ascii_idx.get_mut(slot) {
+                    *cell = idx as u16;
+                }
+            }
+            ascii_end_idx = idx.saturating_add(1);
+        }
+
         Some(Self {
             bytes,
             line_height,
             glyph_count,
             data_pool_start,
+            ascii_idx,
+            ascii_end_idx,
         })
     }
 
@@ -102,15 +135,31 @@ impl<'a> EufFont<'a> {
         read_u32_le(self.bytes, start)
     }
 
-    fn find_entry(&self, ch: char) -> Option<EufEntry> {
+    #[inline]
+    fn find_entry_index(&self, ch: char) -> Option<usize> {
         let target = ch as u32;
-        let mut lo = 0usize;
+        if (ASCII_START..=ASCII_END).contains(&target) {
+            let slot = (target - ASCII_START) as usize;
+            let idx = *self.ascii_idx.get(slot)?;
+            if idx != u16::MAX {
+                return Some(usize::from(idx));
+            }
+            // Fall through only if table had >65535 glyphs before ASCII (virtually impossible)
+            if self.glyph_count <= u16::MAX as usize {
+                return None;
+            }
+        }
+        let mut lo = if target > ASCII_END {
+            self.ascii_end_idx
+        } else {
+            0usize
+        };
         let mut hi = self.glyph_count;
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
             let cp = self.read_codepoint(mid)?;
             if cp == target {
-                return self.read_entry(mid);
+                return Some(mid);
             } else if cp < target {
                 lo = mid.saturating_add(1);
             } else {
@@ -118,6 +167,11 @@ impl<'a> EufFont<'a> {
             }
         }
         None
+    }
+
+    fn find_entry(&self, ch: char) -> Option<EufEntry> {
+        let idx = self.find_entry_index(ch)?;
+        self.read_entry(idx)
     }
 
     /// Looks up the zero-copy 4-bit anti-aliased glyph for the given character.
@@ -148,7 +202,9 @@ impl FontProvider for EufFont<'_> {
     }
 
     fn advance_x(&self, _font: FontId, ch: char) -> Option<u16> {
-        self.find_entry(ch).map(|e| e.advance_x)
+        let idx = self.find_entry_index(ch)?;
+        let start = EUF_HEADER_SIZE.checked_add(idx.checked_mul(EUF_ENTRY_SIZE)?)?;
+        read_u16_le(self.bytes, start.checked_add(8)?)
     }
 
     fn with_glyph(
