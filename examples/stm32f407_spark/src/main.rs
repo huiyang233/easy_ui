@@ -23,6 +23,7 @@ use easy_ui_image::image;
 use easy_ui_soft::Rgb565Framebuffer;
 use embassy_executor::Spawner;
 use embassy_futures::select::{Either, Either3, Either4, select, select3, select4};
+use embassy_futures::yield_now;
 use embassy_stm32::exti::{self, ExtiInput};
 use embassy_stm32::gpio::{Level, Output, Pull, Speed};
 use embassy_stm32::mode::Async;
@@ -79,6 +80,18 @@ enum Msg {
     TriggerAsyncSync,
 }
 
+#[derive(Clone, Copy)]
+struct Ball {
+    x: i16,
+    y: i16,
+    vx: i8,
+    vy: i8,
+    r: u16,
+    color: Color,
+}
+
+const BALL_COUNT: usize = 12;
+
 struct DashboardState {
     dark_mode: bool,
     active_tab: usize,
@@ -93,6 +106,9 @@ struct DashboardState {
     display_profile: usize,
     selected_node: usize,
     active_preset: usize,
+    bench_heavy: bool,
+    bench_frame: u32,
+    balls: [Ball; BALL_COUNT],
     toasts: ToastManager<4>,
 }
 
@@ -112,12 +128,53 @@ impl DashboardState {
             display_profile: 0,
             selected_node: 0,
             active_preset: 1,
+            bench_heavy: false,
+            bench_frame: 0,
+            balls: [
+                Ball { x: 24, y: 20, vx: 3, vy: 2, r: 9, color: Color::rgb(59, 130, 246) },
+                Ball { x: 60, y: 40, vx: -2, vy: 3, r: 8, color: Color::rgb(34, 197, 94) },
+                Ball { x: 100, y: 30, vx: 2, vy: -3, r: 10, color: Color::rgb(245, 158, 11) },
+                Ball { x: 140, y: 60, vx: -3, vy: -2, r: 7, color: Color::rgb(239, 68, 68) },
+                Ball { x: 180, y: 25, vx: -2, vy: 2, r: 9, color: Color::rgb(168, 85, 247) },
+                Ball { x: 45, y: 80, vx: 3, vy: -2, r: 8, color: Color::rgb(6, 182, 212) },
+                Ball { x: 90, y: 90, vx: -3, vy: 2, r: 7, color: Color::rgb(236, 72, 153) },
+                Ball { x: 130, y: 75, vx: 2, vy: 3, r: 8, color: Color::rgb(132, 204, 22) },
+                Ball { x: 170, y: 85, vx: -2, vy: -3, r: 9, color: Color::rgb(249, 115, 22) },
+                Ball { x: 35, y: 55, vx: 2, vy: -2, r: 6, color: Color::rgb(99, 102, 241) },
+                Ball { x: 115, y: 45, vx: -3, vy: 3, r: 7, color: Color::rgb(20, 184, 166) },
+                Ball { x: 155, y: 35, vx: 3, vy: 2, r: 8, color: Color::rgb(250, 204, 21) },
+            ],
             toasts: ToastManager::new(ToastPolicy::Replace),
         }
     }
 
     fn nodes(&self) -> &[&'static str] {
         NODES
+    }
+
+    fn step_bench(&mut self) {
+        self.bench_frame = self.bench_frame.wrapping_add(1);
+        let max_x: i16 = 212;
+        let max_y: i16 = 124;
+        for b in &mut self.balls {
+            let r = b.r as i16;
+            b.x = b.x.saturating_add(i16::from(b.vx));
+            b.y = b.y.saturating_add(i16::from(b.vy));
+            if b.x <= r {
+                b.x = r;
+                b.vx = b.vx.abs();
+            } else if b.x >= max_x - r {
+                b.x = max_x - r;
+                b.vx = -b.vx.abs();
+            }
+            if b.y <= r {
+                b.y = r;
+                b.vy = b.vy.abs();
+            } else if b.y >= max_y - r {
+                b.y = max_y - r;
+                b.vy = -b.vy.abs();
+            }
+        }
     }
 }
 
@@ -148,6 +205,7 @@ fn build_header() -> impl Widget<DashboardState, Msg> {
 
 fn build_overview_tab() -> impl Widget<DashboardState, Msg> {
     Column::new()
+        .overflow(Overflow::Auto(Axis::Vertical))
         .gap(6.px())
         .cross_align(CrossAlign::Stretch)
         .children((
@@ -203,6 +261,7 @@ fn build_overview_tab() -> impl Widget<DashboardState, Msg> {
 
 fn build_devices_tab() -> impl Widget<DashboardState, Msg> {
     Column::new()
+        .overflow(Overflow::Auto(Axis::Vertical))
         .gap(6.px())
         .cross_align(CrossAlign::Stretch)
         .children((
@@ -293,13 +352,67 @@ fn build_modes_tab() -> impl Widget<DashboardState, Msg> {
         ))
 }
 
+struct BenchPainter;
+
+impl CanvasPaint<DashboardState> for BenchPainter {
+    fn paint<R: Renderer>(
+        &self,
+        state: &DashboardState,
+        p: &mut CanvasPainter<'_, R>,
+    ) -> Result<(), R::Error> {
+        let count = if state.bench_heavy { BALL_COUNT } else { 5 };
+        // Animated equalizer bars along the bottom
+        let bar_w = 14u32;
+        for i in 0..12u32 {
+            let phase = (state.bench_frame.wrapping_mul(3).wrapping_add(i * 19)) % 64;
+            let h = if phase < 32 { phase } else { 64 - phase }.max(4);
+            let x = 6 + (i * 17) as i32;
+            let y = 122 - h as i32;
+            let col = Color::rgba(59, 130, 246, 120);
+            p.draw_rounded_rect(Rect::new(x, y, bar_w, h), 3, Some(col), None)?;
+        }
+
+        // Bouncing anti-aliased circles (+ connecting SDF lines in Heavy mode)
+        let mut prev: Option<Point> = None;
+        for b in state.balls.iter().take(count) {
+            let pt = Point::new(i32::from(b.x), i32::from(b.y));
+            if state.bench_heavy
+                && let Some(prev_pt) = prev
+            {
+                p.draw_line(prev_pt, pt, 2, Color::rgba(255, 255, 255, 90))?;
+            }
+            p.draw_circle(pt, b.r, Some(b.color), None)?;
+            prev = Some(pt);
+        }
+        Ok(())
+    }
+}
+
+fn build_bench_tab() -> impl Widget<DashboardState, Msg> {
+    Column::new()
+        .overflow(Overflow::Auto(Axis::Vertical))
+        .gap(6.px())
+        .cross_align(CrossAlign::Stretch)
+        .children((
+            Switch::new(|s: &DashboardState| s.bench_heavy)
+                .label("Heavy (12 Balls+Lines)")
+                .on_toggle_state(|s, v| s.bench_heavy = v),
+            Canvas::new(BenchPainter)
+                .height(128.px())
+                .bg(ColorToken::Surface)
+                .border(1, ColorToken::Border)
+                .radius(6),
+        ))
+}
+
 fn build_root() -> impl Widget<DashboardState, Msg> {
     let tabs = TabView::new(|s: &DashboardState| s.active_tab)
         .gap(6)
         .on_change_state(|s, idx| s.active_tab = idx)
         .tab("Home", build_overview_tab())
         .tab("Dev", build_devices_tab())
-        .tab("Mode", build_modes_tab());
+        .tab("Mode", build_modes_tab())
+        .tab("FPS", build_bench_tab());
 
     let page = Column::new()
         .padding(Edges::all(6))
@@ -484,6 +597,53 @@ async fn main(spawner: Spawner) {
     let mut last_tick = Instant::now();
 
     loop {
+        if state.active_tab == 3 {
+            // Uncapped continuous stress benchmark mode: yield once per frame so EXTI/LED tasks run smoothly
+            while let Ok(raw) = INPUT_CH.try_receive() {
+                if let Some(msg) = app.handle_raw_input(&mut state, raw, &mapper) {
+                    match msg {
+                        Msg::ToggleTheme => {
+                            state.dark_mode = !state.dark_mode;
+                            if state.dark_mode {
+                                app.set_theme(Theme::dark());
+                            } else {
+                                app.set_theme(Theme::light());
+                            }
+                        }
+                        Msg::TriggerAsyncSync => {
+                            state.toasts.info("Syncing async...");
+                            SYNC_SIGNAL.signal(());
+                        }
+                    }
+                }
+            }
+            while let Ok(sample) = TELEMETRY_CH.try_receive() {
+                if state.wifi_enabled || sample.manual {
+                    state.cpu_pct = sample.cpu_pct;
+                    state.temp_pct = sample.temp_pct;
+                    state.battery_pct = sample.battery_pct;
+                }
+            }
+            let now = Instant::now();
+            let dt_ms = now.duration_since(last_tick).as_millis().min(100) as u32;
+            last_tick = now;
+            state.step_bench();
+            let _ = app.tick(dt_ms.max(1));
+            let _ = state.toasts.tick(dt_ms);
+            app.mark_dirty();
+
+            let mut renderer =
+                Rgb565Framebuffer::new(fb, u32::from(LCD_WIDTH), u32::from(LCD_HEIGHT));
+            let Ok(flushed) = app.render_dirty(&state, &mut renderer);
+            let bbox =
+                flushed.bounding_box(Size::new(u32::from(LCD_WIDTH), u32::from(LCD_HEIGHT)));
+            if !bbox.is_empty() {
+                lcd.flush_rect(fb, bbox);
+            }
+            yield_now().await;
+            continue;
+        }
+
         match select3(INPUT_CH.receive(), TELEMETRY_CH.receive(), ticker.next()).await {
             Either3::First(raw) => {
                 if let Some(msg) = app.handle_raw_input(&mut state, raw, &mapper) {
