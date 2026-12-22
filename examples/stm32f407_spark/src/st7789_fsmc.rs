@@ -33,10 +33,26 @@ const FSMC_BCR3_ADDR: *mut u32 = 0xA000_0010 as *mut u32;
 const FSMC_BTR3_ADDR: *mut u32 = 0xA000_0014 as *mut u32;
 const FSMC_BWTR3_ADDR: *mut u32 = 0xA000_0114 as *mut u32;
 
+/// STM32F407 DMA2 Stream 0 registers (RM0090: only DMA2 supports Memory-to-Memory -> FSMC).
+#[cfg(feature = "strip-dma")]
+const DMA2_LISR_ADDR: *const u32 = 0x4002_6400 as *const u32;
+#[cfg(feature = "strip-dma")]
+const DMA2_LIFCR_ADDR: *mut u32 = 0x4002_6408 as *mut u32;
+#[cfg(feature = "strip-dma")]
+const DMA2_S0CR_ADDR: *mut u32 = 0x4002_6410 as *mut u32;
+#[cfg(feature = "strip-dma")]
+const DMA2_S0NDTR_ADDR: *mut u32 = 0x4002_6414 as *mut u32;
+#[cfg(feature = "strip-dma")]
+const DMA2_S0PAR_ADDR: *mut u32 = 0x4002_6418 as *mut u32;
+#[cfg(feature = "strip-dma")]
+const DMA2_S0M0AR_ADDR: *mut u32 = 0x4002_641C as *mut u32;
+
 /// ST7789V3 display driver over STM32F407 FSMC 8080 parallel bus.
 pub struct St7789Fsmc<'d> {
     rst: Output<'d>,
     bl: Output<'d>,
+    #[cfg(feature = "strip-dma")]
+    dma_busy: bool,
 }
 
 impl<'d> St7789Fsmc<'d> {
@@ -53,11 +69,19 @@ impl<'d> St7789Fsmc<'d> {
         configure_fsmc_hardware();
         Timer::after_millis(50).await;
 
-        let mut lcd = Self { rst, bl };
+        let mut lcd = Self {
+            rst,
+            bl,
+            #[cfg(feature = "strip-dma")]
+            dma_busy: false,
+        };
         lcd.init_st7789v3().await;
 
         // Switch FSMC write timing to high-speed mode after ST7789 init (ADDSET=3, DATAST=2)
         set_fsmc_fast_write_timing();
+
+        #[cfg(feature = "strip-dma")]
+        pac::RCC.ahb1enr().modify(|w| w.set_dma2en(true));
 
         // Turn on backlight
         lcd.bl.set_high();
@@ -113,8 +137,72 @@ impl<'d> St7789Fsmc<'d> {
     }
 
     /// Flushes the entire 240x240 RGB565 framebuffer to the LCD.
+    #[allow(dead_code)]
     pub fn flush_full(&mut self, fb: &[u16]) {
         self.flush_rect(fb, Rect::new(0, 0, u32::from(LCD_WIDTH), u32::from(LCD_HEIGHT)));
+    }
+
+    /// Waits for any in-flight DMA2 Stream 0 FSMC transfer to complete.
+    #[cfg(feature = "strip-dma")]
+    pub fn wait_dma(&mut self) {
+        if !self.dma_busy {
+            return;
+        }
+        // SAFETY: Reading DMA2 LISR TCIF0 (bit 5) and clearing flags via LIFCR.
+        unsafe {
+            while (read_volatile(DMA2_LISR_ADDR) & (1 << 5)) == 0 {}
+            write_volatile(DMA2_LIFCR_ADDR, 0x3D);
+            while (read_volatile(DMA2_S0CR_ADDR) & 1) != 0 {}
+        }
+        self.dma_busy = false;
+    }
+
+    /// Starts an asynchronous hardware DMA2 Stream 0 M2M transfer of a big-endian byte-swapped
+    /// RGB565 strip directly to the ST7789 FSMC data register (`0x6804_0000`).
+    ///
+    /// The caller MUST keep `pixels_be` immutable until the next [`Self::wait_dma`] call
+    /// (ping-pong buffer swap).
+    #[cfg(feature = "strip-dma")]
+    pub fn start_dma_band(&mut self, band_rect: Rect, pixels_be: &[u16]) {
+        self.wait_dma();
+        if band_rect.is_empty() || pixels_be.is_empty() {
+            return;
+        }
+        let x0 = band_rect.left().clamp(0, i32::from(LCD_WIDTH) - 1) as u16;
+        let y0 = band_rect.top().clamp(0, i32::from(LCD_HEIGHT) - 1) as u16;
+        let x1 = band_rect
+            .right()
+            .saturating_sub(1)
+            .clamp(0, i32::from(LCD_WIDTH) - 1) as u16;
+        let y1 = band_rect
+            .bottom()
+            .saturating_sub(1)
+            .clamp(0, i32::from(LCD_HEIGHT) - 1) as u16;
+        if x0 > x1 || y0 > y1 {
+            return;
+        }
+        self.set_window(x0, y0, x1, y1);
+
+        let byte_len = (pixels_be.len() * 2).min(65535) as u32;
+        // DMA2 Stream 0 M2M:
+        // - DIR = 0b10 (bits 7:6 = Memory-to-Memory: PAR = source RAM, M0AR = dest FSMC)
+        // - PINC = 1 (bit 9 = increment source RAM byte pointer)
+        // - MINC = 0 (bit 10 = fixed FSMC data address)
+        // - PSIZE = 0b00 (8-bit), MSIZE = 0b00 (8-bit)
+        // - PL = 0b10 (High priority, bits 17:16)
+        // - EN = 1 (bit 0)
+        let cr: u32 = (0b10 << 6) | (1 << 9) | (0b10 << 16) | 1;
+        // SAFETY: `pixels_be` lives in static ping-pong memory and stays untouched until `wait_dma()`.
+        unsafe {
+            write_volatile(DMA2_S0CR_ADDR, 0);
+            while (read_volatile(DMA2_S0CR_ADDR) & 1) != 0 {}
+            write_volatile(DMA2_LIFCR_ADDR, 0x3D);
+            write_volatile(DMA2_S0PAR_ADDR, pixels_be.as_ptr() as u32);
+            write_volatile(DMA2_S0M0AR_ADDR, FSMC_DATA_ADDR as u32);
+            write_volatile(DMA2_S0NDTR_ADDR, byte_len);
+            write_volatile(DMA2_S0CR_ADDR, cr);
+        }
+        self.dma_busy = true;
     }
 
     async fn init_st7789v3(&mut self) {

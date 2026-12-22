@@ -385,10 +385,33 @@ impl<Root, F: FontProvider> App<Root, F> {
 
         for i in 0..rects_len {
             if let Some(&clip_rect) = flushed.as_slice().get(i) {
-                self.render_clipped(state, renderer, clip_rect)?;
+                self.render_clipped(state, renderer, clip_rect, i + 1 == rects_len)?;
             }
         }
         Ok(flushed)
+    }
+
+    /// Renders a single horizontal/rectangular band (for low-RAM strip framebuffers and Ping-Pong DMA).
+    ///
+    /// Pass `is_last_band = true` on the final band of a frame to record the FPS sample and clear dirty flags.
+    pub fn render_band<State, Msg, R>(
+        &mut self,
+        state: &State,
+        renderer: &mut R,
+        band_rect: Rect,
+        is_last_band: bool,
+    ) -> Result<(), R::Error>
+    where
+        Root: Widget<State, Msg>,
+        R: Renderer,
+    {
+        let vp = renderer.viewport();
+        self.viewport = vp;
+        self.render_clipped(state, renderer, band_rect, is_last_band)?;
+        if is_last_band {
+            self.dirty_region.clear();
+        }
+        Ok(())
     }
 
     /// Renders the entire UI to any backend implementing `Renderer`.
@@ -404,7 +427,7 @@ impl<Root, F: FontProvider> App<Root, F> {
         let vp = renderer.viewport();
         self.viewport = vp;
         let root_rect = Rect::from_origin_size(Point::ZERO, vp);
-        self.render_clipped(state, renderer, root_rect)?;
+        self.render_clipped(state, renderer, root_rect, true)?;
         self.dirty_region.clear();
         Ok(())
     }
@@ -414,6 +437,7 @@ impl<Root, F: FontProvider> App<Root, F> {
         state: &State,
         renderer: &mut R,
         clip_rect: Rect,
+        record_fps: bool,
     ) -> Result<(), R::Error>
     where
         Root: Widget<State, Msg>,
@@ -426,11 +450,9 @@ impl<Root, F: FontProvider> App<Root, F> {
         self.focus.begin_frame();
 
         let mut clipped = ClippedRenderer::new(renderer);
-        let clip_pushed = if clip_rect != root_rect {
-            clipped.push_clip(clip_rect)
-        } else {
-            false
-        };
+        if clip_rect != root_rect {
+            clipped.set_raster_clip(clip_rect);
+        }
         clipped.fill_rect(clip_rect, self.theme.color(ColorToken::Background))?;
 
         // 1. Normal pass + 2. Top-level overlay pass (floating dropdowns escape the parent clip stack)
@@ -482,7 +504,9 @@ impl<Root, F: FontProvider> App<Root, F> {
         // 4. System performance overlay (only compiled and drawn when the perf-overlay feature is enabled)
         #[cfg(feature = "perf-overlay")]
         {
-            self.fps_counter.record_frame();
+            if record_fps {
+                self.fps_counter.record_frame();
+            }
             render_perf_overlay(
                 &mut clipped,
                 &self.fonts,
@@ -491,10 +515,9 @@ impl<Root, F: FontProvider> App<Root, F> {
                 self.perf_stats,
             )?;
         }
+        #[cfg(not(feature = "perf-overlay"))]
+        let _ = record_fps;
 
-        if clip_pushed {
-            clipped.pop_clip();
-        }
         Ok(())
     }
 }

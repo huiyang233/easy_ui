@@ -185,9 +185,10 @@ where
     let mut y = 0u32;
     while y < screen_height {
         let h = strip_height.min(screen_height.saturating_sub(y));
+        let is_last = y.saturating_add(h) >= screen_height;
         let mut strip = Rgb565StripFramebuffer::new(strip_buf, screen_width, screen_height, y, h);
-        let Ok(()) = app.render(state, &mut strip);
         let band_rect = strip.band_rect();
+        let Ok(()) = app.render_band(state, &mut strip, band_rect, is_last);
         let px_len = (screen_width as usize)
             .saturating_mul(h as usize)
             .min(strip_buf.len());

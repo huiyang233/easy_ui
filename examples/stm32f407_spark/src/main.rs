@@ -15,7 +15,10 @@ use panic_probe as _;
 
 use easy_ui_core::prelude::*;
 use easy_ui_image::image;
+#[cfg(not(feature = "strip-dma"))]
 use easy_ui_soft::Rgb565Framebuffer;
+#[cfg(feature = "strip-dma")]
+use easy_ui_soft::Rgb565StripFramebuffer;
 use embassy_executor::Spawner;
 use embassy_futures::select::{Either, Either3, Either4, select, select3, select4};
 use embassy_futures::yield_now;
@@ -59,8 +62,57 @@ static INPUT_CH: Channel<CriticalSectionRawMutex, RawInput, 16> = Channel::new()
 static TELEMETRY_CH: Channel<CriticalSectionRawMutex, TelemetrySample, 4> = Channel::new();
 static SYNC_SIGNAL: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
+#[cfg(not(feature = "strip-dma"))]
 static FRAMEBUFFER: StaticCell<[u16; (LCD_WIDTH as usize) * (LCD_HEIGHT as usize)]> =
     StaticCell::new();
+
+#[cfg(feature = "strip-dma")]
+const STRIP_HEIGHT: u32 = 40;
+#[cfg(feature = "strip-dma")]
+const STRIP_PIXELS: usize = (LCD_WIDTH as usize) * (STRIP_HEIGHT as usize);
+#[cfg(feature = "strip-dma")]
+static STRIP_BUF_A: StaticCell<[u16; STRIP_PIXELS]> = StaticCell::new();
+#[cfg(feature = "strip-dma")]
+static STRIP_BUF_B: StaticCell<[u16; STRIP_PIXELS]> = StaticCell::new();
+
+/// Renders a full frame via Ping-Pong Dual-Strip + STM32F407 hardware DMA2:
+/// while DMA2 streams strip N-1 to FSMC, the CPU renders strip N into the alternate buffer in parallel.
+#[cfg(feature = "strip-dma")]
+fn render_frame_ping_pong<Root, F>(
+    app: &mut App<Root, F>,
+    state: &DashboardState,
+    lcd: &mut St7789Fsmc<'_>,
+    buf_a: &mut [u16; STRIP_PIXELS],
+    buf_b: &mut [u16; STRIP_PIXELS],
+) where
+    Root: Widget<DashboardState, Msg>,
+    F: FontProvider,
+{
+    let w = u32::from(LCD_WIDTH);
+    let h = u32::from(LCD_HEIGHT);
+    let mut y = 0u32;
+    let mut use_a = true;
+    while y < h {
+        let band_h = STRIP_HEIGHT.min(h.saturating_sub(y));
+        let is_last = y.saturating_add(band_h) >= h;
+        let active_buf: &mut [u16] = if use_a { &mut buf_a[..] } else { &mut buf_b[..] };
+        let band_rect = Rect::new(0, y as i32, w, band_h);
+        {
+            let mut strip = Rgb565StripFramebuffer::new(active_buf, w, h, y, band_h);
+            let Ok(()) = app.render_band(state, &mut strip, band_rect, is_last);
+        }
+        let px_len = (w as usize).saturating_mul(band_h as usize);
+        if let Some(slice) = active_buf.get_mut(..px_len) {
+            for px in slice.iter_mut() {
+                *px = px.swap_bytes();
+            }
+            lcd.start_dma_band(band_rect, slice);
+        }
+        use_a = !use_a;
+        y = y.saturating_add(band_h);
+    }
+    lcd.wait_dma();
+}
 
 #[embassy_executor::task]
 async fn input_task(
@@ -215,8 +267,13 @@ async fn main(spawner: Spawner) {
     let mut lcd = St7789Fsmc::init(lcd_rst, lcd_bl).await;
     info!("ST7789V3 FSMC initialized (ID = 0x{:04x})", lcd.read_id());
 
+    #[cfg(not(feature = "strip-dma"))]
     let fb: &'static mut [u16; (LCD_WIDTH as usize) * (LCD_HEIGHT as usize)] =
         FRAMEBUFFER.init([0u16; (LCD_WIDTH as usize) * (LCD_HEIGHT as usize)]);
+    #[cfg(feature = "strip-dma")]
+    let strip_a: &'static mut [u16; STRIP_PIXELS] = STRIP_BUF_A.init([0u16; STRIP_PIXELS]);
+    #[cfg(feature = "strip-dma")]
+    let strip_b: &'static mut [u16; STRIP_PIXELS] = STRIP_BUF_B.init([0u16; STRIP_PIXELS]);
 
     let mut app = App::with_fonts(build_root(WIFI_ICON), Theme::dark(), SparkFont::load());
     app.set_perf_overlay(PerfOverlayConfig::only_fps().corner(OverlayCorner::BottomRight));
@@ -224,11 +281,16 @@ async fn main(spawner: Spawner) {
     let mut state = DashboardState::new();
     let mapper = DefaultInputMapper;
 
+    #[cfg(not(feature = "strip-dma"))]
     {
         let mut renderer = Rgb565Framebuffer::new(fb, u32::from(LCD_WIDTH), u32::from(LCD_HEIGHT));
         let Ok(()) = app.render(&state, &mut renderer);
+        lcd.flush_full(fb);
     }
-    lcd.flush_full(fb);
+    #[cfg(feature = "strip-dma")]
+    {
+        render_frame_ping_pong(&mut app, &state, &mut lcd, strip_a, strip_b);
+    }
 
     let mut ticker = Ticker::every(Duration::from_millis(16));
     let mut last_tick = Instant::now();
@@ -256,13 +318,20 @@ async fn main(spawner: Spawner) {
             let _ = state.toasts.tick(dt_ms);
             app.mark_dirty();
 
-            let mut renderer =
-                Rgb565Framebuffer::new(fb, u32::from(LCD_WIDTH), u32::from(LCD_HEIGHT));
-            let Ok(flushed) = app.render_dirty(&state, &mut renderer);
-            let bbox =
-                flushed.bounding_box(Size::new(u32::from(LCD_WIDTH), u32::from(LCD_HEIGHT)));
-            if !bbox.is_empty() {
-                lcd.flush_rect(fb, bbox);
+            #[cfg(not(feature = "strip-dma"))]
+            {
+                let mut renderer =
+                    Rgb565Framebuffer::new(fb, u32::from(LCD_WIDTH), u32::from(LCD_HEIGHT));
+                let Ok(flushed) = app.render_dirty(&state, &mut renderer);
+                let bbox =
+                    flushed.bounding_box(Size::new(u32::from(LCD_WIDTH), u32::from(LCD_HEIGHT)));
+                if !bbox.is_empty() {
+                    lcd.flush_rect(fb, bbox);
+                }
+            }
+            #[cfg(feature = "strip-dma")]
+            {
+                render_frame_ping_pong(&mut app, &state, &mut lcd, strip_a, strip_b);
             }
             yield_now().await;
             continue;
@@ -301,12 +370,20 @@ async fn main(spawner: Spawner) {
         }
 
         if app.is_dirty() {
-            let mut renderer =
-                Rgb565Framebuffer::new(fb, u32::from(LCD_WIDTH), u32::from(LCD_HEIGHT));
-            let Ok(flushed) = app.render_dirty(&state, &mut renderer);
-            let bbox = flushed.bounding_box(Size::new(u32::from(LCD_WIDTH), u32::from(LCD_HEIGHT)));
-            if !bbox.is_empty() {
-                lcd.flush_rect(fb, bbox);
+            #[cfg(not(feature = "strip-dma"))]
+            {
+                let mut renderer =
+                    Rgb565Framebuffer::new(fb, u32::from(LCD_WIDTH), u32::from(LCD_HEIGHT));
+                let Ok(flushed) = app.render_dirty(&state, &mut renderer);
+                let bbox =
+                    flushed.bounding_box(Size::new(u32::from(LCD_WIDTH), u32::from(LCD_HEIGHT)));
+                if !bbox.is_empty() {
+                    lcd.flush_rect(fb, bbox);
+                }
+            }
+            #[cfg(feature = "strip-dma")]
+            {
+                render_frame_ping_pong(&mut app, &state, &mut lcd, strip_a, strip_b);
             }
         }
     }

@@ -19,6 +19,16 @@ pub trait Renderer {
     #[must_use]
     fn viewport(&self) -> Size;
 
+    /// Returns the active rasterization clip bounds (defaults to the full viewport).
+    ///
+    /// Used by default shape and text primitives to cull off-band or off-dirty-rect
+    /// draw calls before entering per-pixel loops.
+    #[must_use]
+    #[inline]
+    fn clip_bounds(&self) -> Rect {
+        Rect::from_origin_size(Point::ZERO, self.viewport())
+    }
+
     /// Draws a single pixel (safely ignored if out of bounds, never panics).
     fn draw_pixel(&mut self, pos: Point, color: Color) -> Result<(), Self::Error>;
 
@@ -64,7 +74,7 @@ pub trait Renderer {
         fill: Option<Color>,
         border: Option<(u16, Color)>,
     ) -> Result<(), Self::Error> {
-        if rect.is_empty() {
+        if rect.is_empty() || rect.intersect(self.clip_bounds()).is_empty() {
             return Ok(());
         }
         let max_r = (rect.size.width.min(rect.size.height) / 2) as u16;
@@ -222,6 +232,15 @@ pub trait Renderer {
             return Ok(());
         }
         let r = i32::from(radius);
+        let bbox = Rect::new(
+            center.x.saturating_sub(r),
+            center.y.saturating_sub(r),
+            u32::from(radius).saturating_mul(2),
+            u32::from(radius).saturating_mul(2),
+        );
+        if bbox.intersect(self.clip_bounds()).is_empty() {
+            return Ok(());
+        }
         let bw = border.map_or(0u16, |(w, _)| w);
         let border_color = border.and_then(|(w, c)| if w > 0 { Some(c) } else { None });
         let inner_r = r.saturating_sub(i32::from(bw)).max(0);
@@ -304,8 +323,12 @@ pub trait Renderer {
         if a == 255 {
             return self.fill_rect(rect, color);
         }
-        for y in rect.top()..rect.bottom() {
-            for x in rect.left()..rect.right() {
+        let clipped = rect.intersect(self.clip_bounds());
+        if clipped.is_empty() {
+            return Ok(());
+        }
+        for y in clipped.top()..clipped.bottom() {
+            for x in clipped.left()..clipped.right() {
                 self.blend_pixel(Point::new(x, y), color, a)?;
             }
         }
@@ -323,6 +346,19 @@ pub trait Renderer {
     ) -> Result<(), Self::Error> {
         let color_alpha = color.alpha();
         if width == 0 || color_alpha == 0 {
+            return Ok(());
+        }
+        let pad = i32::from(width).saturating_add(2);
+        let lmin_x = p0.x.min(p1.x).saturating_sub(pad);
+        let lmax_x = p0.x.max(p1.x).saturating_add(pad);
+        let lmin_y = p0.y.min(p1.y).saturating_sub(pad);
+        let lmax_y = p0.y.max(p1.y).saturating_add(pad);
+        let clip = self.clip_bounds();
+        if lmax_x < clip.left()
+            || lmin_x >= clip.right()
+            || lmax_y < clip.top()
+            || lmin_y >= clip.bottom()
+        {
             return Ok(());
         }
 
@@ -469,6 +505,10 @@ pub trait Renderer {
         if color_alpha == 0 || w == 0 || h == 0 {
             return Ok(());
         }
+        let glyph_rect = Rect::new(origin.x, origin.y, u32::from(glyph.width), u32::from(glyph.height));
+        if glyph_rect.intersect(self.clip_bounds()).is_empty() {
+            return Ok(());
+        }
         let mut x = 0usize;
         let mut y = 0usize;
         for &byte in glyph.data {
@@ -556,7 +596,12 @@ pub trait Renderer {
         color: Color,
     ) -> Result<(), Self::Error> {
         let scale = BuiltinFontMeasurer::scale(font) as i32;
-        let step_x = 8i32.saturating_mul(scale);
+        let line_h = 8i32.saturating_mul(scale);
+        let clip = self.clip_bounds();
+        if origin.y >= clip.bottom() || origin.y.saturating_add(line_h) <= clip.top() {
+            return Ok(());
+        }
+        let step_x = line_h;
         let mut cursor_x = origin.x;
 
         for ch in text.chars() {
@@ -765,6 +810,7 @@ const fn sdf_coverage(dist_fp: i32, radius_px: i32) -> u8 {
 pub struct ClippedRenderer<'a, R: Renderer, const DEPTH: usize = 16> {
     inner: &'a mut R,
     clips: ClipStack<DEPTH>,
+    raster_clip: Rect,
     opacity_stack: [u8; DEPTH],
     opacity_len: usize,
 }
@@ -774,16 +820,32 @@ impl<'a, R: Renderer, const DEPTH: usize> ClippedRenderer<'a, R, DEPTH> {
     #[must_use]
     pub fn new(inner: &'a mut R) -> Self {
         let vp = inner.viewport();
+        let root_rect = Rect::from_origin_size(Point::ZERO, vp);
         let mut opacity_stack = [255u8; DEPTH];
         if let Some(first) = opacity_stack.first_mut() {
             *first = 255;
         }
         Self {
             inner,
-            clips: ClipStack::new(Rect::from_origin_size(Point::ZERO, vp)),
+            clips: ClipStack::new(root_rect),
+            raster_clip: root_rect,
             opacity_stack,
             opacity_len: if DEPTH > 0 { 1 } else { 0 },
         }
+    }
+
+    /// Restricts pixel rasterization to a dirty rect or horizontal strip band without altering
+    /// the logical widget clip stack returned by [`current_clip`](Self::current_clip).
+    pub fn set_raster_clip(&mut self, rect: Rect) {
+        let root_rect = Rect::from_origin_size(Point::ZERO, self.inner.viewport());
+        self.raster_clip = root_rect.intersect(rect);
+    }
+
+    /// Returns the effective pixel-level clip rectangle (logical clip intersected with raster clip).
+    #[must_use]
+    #[inline]
+    pub fn raster_clip(&self) -> Rect {
+        self.clips.current().intersect(self.raster_clip)
     }
 
     /// Pushes a new clip region.
@@ -842,9 +904,14 @@ impl<R: Renderer, const DEPTH: usize> Renderer for ClippedRenderer<'_, R, DEPTH>
         self.inner.viewport()
     }
 
+    #[inline]
+    fn clip_bounds(&self) -> Rect {
+        self.raster_clip()
+    }
+
     fn draw_pixel(&mut self, pos: Point, color: Color) -> Result<(), Self::Error> {
         let opacity = self.current_opacity();
-        if opacity == 0 || !self.clips.current().contains(pos) {
+        if opacity == 0 || !self.raster_clip().contains(pos) {
             return Ok(());
         }
         if opacity == 255 {
@@ -857,7 +924,7 @@ impl<R: Renderer, const DEPTH: usize> Renderer for ClippedRenderer<'_, R, DEPTH>
 
     fn blend_pixel(&mut self, pos: Point, color: Color, alpha: u8) -> Result<(), Self::Error> {
         let eff = mul_alpha(alpha, self.current_opacity());
-        if eff == 0 || !self.clips.current().contains(pos) {
+        if eff == 0 || !self.raster_clip().contains(pos) {
             return Ok(());
         }
         self.inner.blend_pixel(pos, color, eff)
@@ -868,7 +935,7 @@ impl<R: Renderer, const DEPTH: usize> Renderer for ClippedRenderer<'_, R, DEPTH>
         if opacity == 0 {
             return Ok(());
         }
-        let clipped = rect.intersect(self.clips.current());
+        let clipped = rect.intersect(self.raster_clip());
         if clipped.is_empty() {
             return Ok(());
         }

@@ -8,6 +8,7 @@ description = "Full-async Embassy STM32F407ZGT6 (RT-Thread Spark V1) Smart Dashb
 [features]
 default = []
 euf-font = []
+strip-dma = []
 
 [dependencies]
 easy_ui_core = { path = "../../crates/easy_ui_core", features = ["perf-overlay"] }
