@@ -343,12 +343,18 @@ pub trait Renderer {
 
             loop {
                 if w == 1 {
-                    self.draw_pixel(Point::new(x0, y0), color)?;
+                    if color_alpha == 255 {
+                        self.draw_pixel(Point::new(x0, y0), color)?;
+                    } else {
+                        self.blend_pixel(Point::new(x0, y0), color, color_alpha)?;
+                    }
                 } else {
-                    self.fill_rect(
-                        Rect::new(x0.saturating_sub(half), y0.saturating_sub(half), w, w),
-                        color,
-                    )?;
+                    let stamp = Rect::new(x0.saturating_sub(half), y0.saturating_sub(half), w, w);
+                    if color_alpha == 255 {
+                        self.fill_rect(stamp, color)?;
+                    } else {
+                        self.fill_rect_alpha(stamp, color)?;
+                    }
                 }
                 if x0 == x1 && y0 == y1 {
                     break;
