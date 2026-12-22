@@ -3,6 +3,10 @@ name = "easy_ui_fontgen"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
 description = "Offline 4-bit anti-aliased .euf font subset baker for easy_ui"
 
 [dependencies]
