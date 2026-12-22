@@ -152,6 +152,7 @@ impl<State, R: Copy + PartialEq, Page, const DEPTH: usize> LazyRouter<State, R, 
         state: &State,
         route: R,
         depth: usize,
+        focus_base: usize,
         focus: &mut crate::input::FocusManager,
     ) -> &mut Page
     where
@@ -170,47 +171,56 @@ impl<State, R: Copy + PartialEq, Page, const DEPTH: usize> LazyRouter<State, R, 
             self.active_route = Some(route);
         }
 
-        let total = self
-            .active_page
-            .as_ref()
-            .map_or(0, |p| p.focus_count(state));
-        focus.set_total(total);
+        if focus_base == 0 {
+            let total = self
+                .active_page
+                .as_ref()
+                .map_or(0, |p| p.focus_count(state));
+            focus.set_total(total);
+        }
 
         match prev_route {
             None => {
                 self.last_depth = depth;
-                let idx = depth.saturating_sub(1);
-                if let Some(slot) = self.focus_stack.get_mut(idx) {
-                    *slot = focus.current();
+                if prev_focus >= focus_base {
+                    let idx = depth.saturating_sub(1);
+                    if let Some(slot) = self.focus_stack.get_mut(idx) {
+                        *slot = prev_focus.saturating_sub(focus_base);
+                    }
                 }
             }
             Some(pr) if pr == route && prev_depth == depth => {
-                let idx = depth.saturating_sub(1);
-                if let Some(slot) = self.focus_stack.get_mut(idx) {
-                    *slot = focus.current();
+                if prev_focus >= focus_base {
+                    let idx = depth.saturating_sub(1);
+                    if let Some(slot) = self.focus_stack.get_mut(idx) {
+                        *slot = prev_focus.saturating_sub(focus_base);
+                    }
                 }
             }
             Some(_) => {
-                focus.exit_edit();
-                if depth > prev_depth {
-                    let prev_idx = prev_depth.saturating_sub(1);
-                    if let Some(slot) = self.focus_stack.get_mut(prev_idx) {
-                        *slot = prev_focus;
-                    }
-                    focus.set_current(0);
-                    let cur_idx = depth.saturating_sub(1);
-                    if let Some(slot) = self.focus_stack.get_mut(cur_idx) {
-                        *slot = 0;
-                    }
-                } else if depth < prev_depth {
-                    let cur_idx = depth.saturating_sub(1);
-                    let restored = self.focus_stack.get(cur_idx).copied().unwrap_or(0);
-                    focus.set_current(restored);
-                } else {
-                    focus.set_current(0);
-                    let cur_idx = depth.saturating_sub(1);
-                    if let Some(slot) = self.focus_stack.get_mut(cur_idx) {
-                        *slot = 0;
+                // Only adjust focus if it is currently inside this router.
+                if prev_focus >= focus_base {
+                    focus.exit_edit();
+                    if depth > prev_depth {
+                        let prev_idx = prev_depth.saturating_sub(1);
+                        if let Some(slot) = self.focus_stack.get_mut(prev_idx) {
+                            *slot = prev_focus.saturating_sub(focus_base);
+                        }
+                        focus.set_current(focus_base);
+                        let cur_idx = depth.saturating_sub(1);
+                        if let Some(slot) = self.focus_stack.get_mut(cur_idx) {
+                            *slot = 0;
+                        }
+                    } else if depth < prev_depth {
+                        let cur_idx = depth.saturating_sub(1);
+                        let restored = self.focus_stack.get(cur_idx).copied().unwrap_or(0);
+                        focus.set_current(focus_base.saturating_add(restored));
+                    } else {
+                        focus.set_current(focus_base);
+                        let cur_idx = depth.saturating_sub(1);
+                        if let Some(slot) = self.focus_stack.get_mut(cur_idx) {
+                            *slot = 0;
+                        }
                     }
                 }
                 self.last_depth = depth;
@@ -268,7 +278,8 @@ where
         ctx: &mut RenderCtx<'_, '_, Ren>,
     ) -> Result<(), Ren::Error> {
         let (route, depth) = (self.route_fn)(state);
-        let page = self.sync_and_ensure_page(state, route, depth, ctx.focus);
+        let focus_base = ctx.focus_cursor;
+        let page = self.sync_and_ensure_page(state, route, depth, focus_base, ctx.focus);
         page.render(state, rect, ctx)
     }
 
@@ -280,13 +291,14 @@ where
         ctx: &mut EventCtx<'_>,
     ) -> Option<Msg> {
         let (route, depth) = (self.route_fn)(state);
-        let page = self.sync_and_ensure_page(state, route, depth, ctx.focus);
+        let focus_base = ctx.focus_cursor;
+        let page = self.sync_and_ensure_page(state, route, depth, focus_base, ctx.focus);
         let msg = page.handle_event(state, rect, event, ctx);
 
         // If the callback immediately modified the nav stack (push/pop), rebuild the target page and sync focus right away
         let (after_route, after_depth) = (self.route_fn)(state);
         if after_route != route || after_depth != depth {
-            let _ = self.sync_and_ensure_page(state, after_route, after_depth, ctx.focus);
+            let _ = self.sync_and_ensure_page(state, after_route, after_depth, focus_base, ctx.focus);
             ctx.changed = true;
         }
         msg

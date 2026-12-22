@@ -337,26 +337,49 @@ where
     ) -> Result<(), Ren::Error> {
         let (route, depth) = (self.route_fn)(state);
         let depth_idx = depth.saturating_sub(1);
+        let focus_base = ctx.focus_cursor;
 
-        if self.last_route != Some(route) || self.last_depth != depth {
-            ctx.focus.exit_edit();
-            if self.last_route.is_none() || depth >= self.last_depth {
-                ctx.focus.set_current(0);
-                if let Some(slot) = self.focus_by_depth.get_mut(depth_idx) {
-                    *slot = 0;
+        if self.last_route.is_none() {
+            self.last_route = Some(route);
+            self.last_depth = depth;
+            if ctx.focus.current() >= focus_base
+                && let Some(slot) = self.focus_by_depth.get_mut(depth_idx)
+            {
+                *slot = ctx
+                    .focus
+                    .current()
+                    .saturating_sub(focus_base)
+                    .min(usize::from(u16::MAX)) as u16;
+            }
+        } else if self.last_route != Some(route) || self.last_depth != depth {
+            // Only adjust focus if it is currently inside this router, so external
+            // controls (such as a parent Tabs bar or header) keep their focus/edit state.
+            if ctx.focus.current() >= focus_base {
+                ctx.focus.exit_edit();
+                if depth >= self.last_depth {
+                    ctx.focus.set_current(focus_base);
+                    if let Some(slot) = self.focus_by_depth.get_mut(depth_idx) {
+                        *slot = 0;
+                    }
+                } else {
+                    let restored = self
+                        .focus_by_depth
+                        .get(depth_idx)
+                        .copied()
+                        .map_or(0, usize::from);
+                    ctx.focus.set_current(focus_base.saturating_add(restored));
                 }
-            } else {
-                let restored = self
-                    .focus_by_depth
-                    .get(depth_idx)
-                    .copied()
-                    .map_or(0, usize::from);
-                ctx.focus.set_current(restored);
             }
             self.last_route = Some(route);
             self.last_depth = depth;
-        } else if let Some(slot) = self.focus_by_depth.get_mut(depth_idx) {
-            *slot = ctx.focus.current().min(usize::from(u16::MAX)) as u16;
+        } else if ctx.focus.current() >= focus_base
+            && let Some(slot) = self.focus_by_depth.get_mut(depth_idx)
+        {
+            *slot = ctx
+                .focus
+                .current()
+                .saturating_sub(focus_base)
+                .min(usize::from(u16::MAX)) as u16;
         }
 
         self.pages.render_active(route, state, rect, ctx)

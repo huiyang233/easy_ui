@@ -1407,3 +1407,58 @@ fn test_draw_circle_four_quadrant_symmetry() {
     assert_eq!(rec.tl, rec.bl);
     assert_eq!(rec.tl, rec.br);
 }
+
+#[test]
+fn test_nested_router_does_not_steal_focus_from_parent_tabs() {
+    struct TabRouterState {
+        tab: usize,
+        header_clicked: bool,
+    }
+    let mut state = TabRouterState {
+        tab: 0,
+        header_clicked: false,
+    };
+
+    let tabs_labels: &[&str] = &["Tab0", "Tab1"];
+    let router = Router::with_depth(|s: &TabRouterState| (s.tab, 1))
+        .page(0, Button::<TabRouterState, ()>::new("Page0Btn"))
+        .page(1, Button::<TabRouterState, ()>::new("Page1Btn"));
+
+    // Slot 0 = Header Button, Slot 1 = Tabs, Slot 2 = Router active page button
+    let root = Column::new().children((
+        Button::<TabRouterState, ()>::new("Theme")
+            .on_click_state(|s| s.header_clicked = true),
+        Tabs::new(tabs_labels, |s: &TabRouterState| s.tab)
+            .on_change_state(|s, idx| s.tab = idx),
+        router,
+    ));
+
+    let mut app = App::new(root, Theme::dark());
+    let mut renderer = MockRenderer::new(240, 160);
+    let mapper = DefaultInputMapper;
+
+    let enc_next = RawInput::Encoder {
+        delta: 1,
+        pressed: false,
+    };
+    let enc_confirm = RawInput::Encoder {
+        delta: 0,
+        pressed: true,
+    };
+
+    // Initial render -> focus starts at slot 0 ("Theme")
+    assert!(app.render(&state, &mut renderer).is_ok());
+
+    // Move focus to slot 1 ("Tabs"), enter edit mode, switch to Tab1
+    let _ = app.handle_raw_input(&mut state, enc_next, &mapper);
+    let _ = app.handle_raw_input(&mut state, enc_confirm, &mapper); // enter Tabs edit
+    let _ = app.handle_raw_input(&mut state, enc_next, &mapper); // switch to Tab1
+    assert_eq!(state.tab, 1);
+
+    // Render after route switch: Router MUST NOT steal focus back to slot 0 ("Theme")
+    assert!(app.render(&state, &mut renderer).is_ok());
+
+    // Confirm again should exit Tabs edit mode, NOT click "Theme" button!
+    let _ = app.handle_raw_input(&mut state, enc_confirm, &mapper);
+    assert!(!state.header_clicked);
+}
