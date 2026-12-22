@@ -126,7 +126,9 @@ impl<State, Msg> Widget<State, Msg> for RingGauge<'_, State> {
         let thick = i64::from(self.thickness).min(outer_r.saturating_sub(1)).max(1);
         let inner_r = outer_r.saturating_sub(thick);
 
+        #[cfg(not(feature = "fast-shapes"))]
         let outer_fp = outer_r * 256;
+        #[cfg(not(feature = "fast-shapes"))]
         let inner_fp = inner_r * 256;
         let sweep_permille = self.anim_permille.current();
 
@@ -139,35 +141,80 @@ impl<State, Msg> Widget<State, Msg> for RingGauge<'_, State> {
             .map(|c| c.resolve(ctx.theme))
             .unwrap_or_else(|| ctx.theme.color(ColorToken::Primary));
 
-        let min_y = cy.saturating_sub(outer_r as i32 + 1);
-        let max_y = cy.saturating_add(outer_r as i32 + 1);
-        let min_x = cx.saturating_sub(outer_r as i32 + 1);
-        let max_x = cx.saturating_add(outer_r as i32 + 1);
+        let clip = ctx.renderer.raster_clip();
+        let min_y = cy.saturating_sub(outer_r as i32 + 1).max(clip.top());
+        let max_y = cy
+            .saturating_add(outer_r as i32 + 1)
+            .min(clip.bottom().saturating_sub(1));
+        let min_x = cx.saturating_sub(outer_r as i32 + 1).max(clip.left());
+        let max_x = cx
+            .saturating_add(outer_r as i32 + 1)
+            .min(clip.right().saturating_sub(1));
+
+        if min_y > max_y || min_x > max_x {
+            return Ok(());
+        }
+
+        let outer_skip_sq = (outer_r + 1) * (outer_r + 1);
+        let inner_skip = (inner_r - 1).max(0);
+        let inner_skip_sq = inner_skip * inner_skip;
+        #[cfg(feature = "fast-shapes")]
+        let (outer_exact_sq, inner_exact_sq) = (outer_r * outer_r, inner_r * inner_r);
 
         for py in min_y..=max_y {
-            let dy = i64::from(py.saturating_sub(cy));
+            let dy = py.saturating_sub(cy);
+            let dy_sq = i64::from(dy) * i64::from(dy);
             for px in min_x..=max_x {
-                let dx = i64::from(px.saturating_sub(cx));
-                let dist_sq_fp = (dx * 256) * (dx * 256) + (dy * 256) * (dy * 256);
-                let dist_fp = (dist_sq_fp as u64).isqrt() as i64;
-
-                let outer_cov = (outer_fp + 128 - dist_fp).clamp(0, 255);
-                if outer_cov == 0 {
-                    continue;
-                }
-                let inner_cov = (dist_fp - (inner_fp - 128)).clamp(0, 255);
-                if inner_cov == 0 {
-                    continue;
-                }
-                let alpha = ((outer_cov * inner_cov) / 255) as u8;
-                if alpha == 0 {
+                let dx = px.saturating_sub(cx);
+                let d_sq = i64::from(dx) * i64::from(dx) + dy_sq;
+                if d_sq > outer_skip_sq || d_sq < inner_skip_sq {
                     continue;
                 }
 
-                let is_active = sweep_permille >= 1000
-                    || (sweep_permille > 0 && clockwise_permille_from_top(dx, dy) <= sweep_permille);
-                let color = if is_active { ring_c } else { track_c };
-                ctx.renderer.blend_pixel(Point::new(px, py), color, alpha)?;
+                #[cfg(feature = "fast-shapes")]
+                {
+                    if d_sq > outer_exact_sq || d_sq < inner_exact_sq {
+                        continue;
+                    }
+                    let is_active = sweep_permille >= 1000
+                        || (sweep_permille > 0
+                            && clockwise_permille_from_top(dx, dy) <= sweep_permille);
+                    let color = if is_active { ring_c } else { track_c };
+                    ctx.renderer.draw_pixel(Point::new(px, py), color)?;
+                }
+
+                #[cfg(not(feature = "fast-shapes"))]
+                {
+                    let dist_sq_fp = (d_sq as u64) << 16;
+                    let dist_fp = if dist_sq_fp <= u64::from(u32::MAX) {
+                        i64::from((dist_sq_fp as u32).isqrt())
+                    } else {
+                        dist_sq_fp.isqrt() as i64
+                    };
+
+                    let outer_cov = (outer_fp + 128 - dist_fp).clamp(0, 255) as u32;
+                    if outer_cov == 0 {
+                        continue;
+                    }
+                    let inner_cov = (dist_fp - (inner_fp - 128)).clamp(0, 255) as u32;
+                    if inner_cov == 0 {
+                        continue;
+                    }
+                    let alpha = ((outer_cov * inner_cov + 128) >> 8) as u8;
+                    if alpha == 0 {
+                        continue;
+                    }
+
+                    let is_active = sweep_permille >= 1000
+                        || (sweep_permille > 0
+                            && clockwise_permille_from_top(dx, dy) <= sweep_permille);
+                    let color = if is_active { ring_c } else { track_c };
+                    if alpha == 255 {
+                        ctx.renderer.draw_pixel(Point::new(px, py), color)?;
+                    } else {
+                        ctx.renderer.blend_pixel(Point::new(px, py), color, alpha)?;
+                    }
+                }
             }
         }
 
@@ -215,25 +262,26 @@ impl<State, Msg> Widget<State, Msg> for RingGauge<'_, State> {
 }
 
 /// Integer-only calculation of the clockwise angle from 12 o'clock in permille (`0..=1000`, accuracy < 0.15°).
-fn clockwise_permille_from_top(dx: i64, dy: i64) -> u32 {
+/// Uses pure 32-bit hardware arithmetic (`UDIV`, zero 64-bit software division).
+#[inline]
+fn clockwise_permille_from_top(dx: i32, dy: i32) -> u32 {
     if dx == 0 && dy == 0 {
         return 0;
     }
-    // Rotate the coordinate system so 12 o'clock (0, -1) is 0° and increases clockwise:
-    // let u = dx (right is positive), v = -dy (up is positive)
     let u = dx;
-    let v = -dy;
+    let v = dy.saturating_neg();
     let au = u.unsigned_abs();
     let av = v.unsigned_abs();
 
     // Compute the permille [0, 125] for atan(min/max) within the [0, 45°] octant
-    let octant = |min_v: u64, max_v: u64| -> u32 {
+    #[inline]
+    fn octant(min_v: u32, max_v: u32) -> u32 {
         if max_v == 0 {
             return 0;
         }
-        let t = (min_v * 256) / max_v; // 0..=256
-        ((t * (125 * 256 + 45 * (256 - t))) / (256 * 256)) as u32
-    };
+        let t = (min_v << 8) / max_v; // 0..=256 (fits u32 easily for any screen coord)
+        (t * (125 * 256 + 45 * (256 - t))) >> 16
+    }
 
     if u >= 0 && v >= 0 {
         // First quadrant (0..=250)

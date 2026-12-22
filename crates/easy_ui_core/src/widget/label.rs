@@ -406,6 +406,9 @@ impl<State, Msg> Widget<State, Msg> for Label<'_> {
         rect: Rect,
         ctx: &mut RenderCtx<'_, '_, R>,
     ) -> Result<(), R::Error> {
+        if rect.intersect(ctx.renderer.raster_clip()).is_empty() {
+            return Ok(());
+        }
         let content = render_box(ctx.renderer, rect, &self.style, ctx.theme)?;
         let inherited = ctx.inherited.inherit(&self.style);
         let color = inherited.resolved_text_color(ctx.theme);

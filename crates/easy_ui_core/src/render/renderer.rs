@@ -810,9 +810,11 @@ const fn sdf_coverage(dist_fp: i32, radius_px: i32) -> u8 {
 pub struct ClippedRenderer<'a, R: Renderer, const DEPTH: usize = 16> {
     inner: &'a mut R,
     clips: ClipStack<DEPTH>,
-    raster_clip: Rect,
+    band_clip: Rect,
+    effective_clip: Rect,
     opacity_stack: [u8; DEPTH],
     opacity_len: usize,
+    effective_opacity: u8,
 }
 
 impl<'a, R: Renderer, const DEPTH: usize> ClippedRenderer<'a, R, DEPTH> {
@@ -828,9 +830,11 @@ impl<'a, R: Renderer, const DEPTH: usize> ClippedRenderer<'a, R, DEPTH> {
         Self {
             inner,
             clips: ClipStack::new(root_rect),
-            raster_clip: root_rect,
+            band_clip: root_rect,
+            effective_clip: root_rect,
             opacity_stack,
             opacity_len: if DEPTH > 0 { 1 } else { 0 },
+            effective_opacity: 255,
         }
     }
 
@@ -838,24 +842,30 @@ impl<'a, R: Renderer, const DEPTH: usize> ClippedRenderer<'a, R, DEPTH> {
     /// the logical widget clip stack returned by [`current_clip`](Self::current_clip).
     pub fn set_raster_clip(&mut self, rect: Rect) {
         let root_rect = Rect::from_origin_size(Point::ZERO, self.inner.viewport());
-        self.raster_clip = root_rect.intersect(rect);
+        self.band_clip = root_rect.intersect(rect);
+        self.effective_clip = self.clips.current().intersect(self.band_clip);
     }
 
     /// Returns the effective pixel-level clip rectangle (logical clip intersected with raster clip).
     #[must_use]
     #[inline]
-    pub fn raster_clip(&self) -> Rect {
-        self.clips.current().intersect(self.raster_clip)
+    pub const fn raster_clip(&self) -> Rect {
+        self.effective_clip
     }
 
     /// Pushes a new clip region.
     pub fn push_clip(&mut self, rect: Rect) -> bool {
-        self.clips.push(rect)
+        let ok = self.clips.push(rect);
+        if ok {
+            self.effective_clip = self.clips.current().intersect(self.band_clip);
+        }
+        ok
     }
 
     /// Pops the current clip region.
     pub fn pop_clip(&mut self) {
         self.clips.pop();
+        self.effective_clip = self.clips.current().intersect(self.band_clip);
     }
 
     /// Returns the currently active clip rectangle.
@@ -867,22 +877,17 @@ impl<'a, R: Renderer, const DEPTH: usize> ClippedRenderer<'a, R, DEPTH> {
     /// Returns the currently active container opacity (`0..=255`).
     #[must_use]
     #[inline]
-    pub fn current_opacity(&self) -> u8 {
-        if self.opacity_len == 0 {
-            return 255;
-        }
-        self.opacity_stack
-            .get(self.opacity_len.saturating_sub(1))
-            .copied()
-            .unwrap_or(255)
+    pub const fn current_opacity(&self) -> u8 {
+        self.effective_opacity
     }
 
     /// Pushes container-level opacity (automatically multiplied by parent opacity; returns `false` without panicking if full).
     pub fn push_opacity(&mut self, alpha: u8) -> bool {
-        let next = mul_alpha(self.current_opacity(), alpha);
+        let next = mul_alpha(self.effective_opacity, alpha);
         if let Some(slot) = self.opacity_stack.get_mut(self.opacity_len) {
             *slot = next;
             self.opacity_len = self.opacity_len.saturating_add(1);
+            self.effective_opacity = next;
             true
         } else {
             false
@@ -893,6 +898,11 @@ impl<'a, R: Renderer, const DEPTH: usize> ClippedRenderer<'a, R, DEPTH> {
     pub fn pop_opacity(&mut self) {
         if self.opacity_len > 1 {
             self.opacity_len = self.opacity_len.saturating_sub(1);
+            self.effective_opacity = self
+                .opacity_stack
+                .get(self.opacity_len.saturating_sub(1))
+                .copied()
+                .unwrap_or(255);
         }
     }
 }
@@ -906,12 +916,13 @@ impl<R: Renderer, const DEPTH: usize> Renderer for ClippedRenderer<'_, R, DEPTH>
 
     #[inline]
     fn clip_bounds(&self) -> Rect {
-        self.raster_clip()
+        self.effective_clip
     }
 
+    #[inline]
     fn draw_pixel(&mut self, pos: Point, color: Color) -> Result<(), Self::Error> {
-        let opacity = self.current_opacity();
-        if opacity == 0 || !self.raster_clip().contains(pos) {
+        let opacity = self.effective_opacity;
+        if opacity == 0 || !self.effective_clip.contains(pos) {
             return Ok(());
         }
         if opacity == 255 {
@@ -922,20 +933,29 @@ impl<R: Renderer, const DEPTH: usize> Renderer for ClippedRenderer<'_, R, DEPTH>
         }
     }
 
+    #[inline]
     fn blend_pixel(&mut self, pos: Point, color: Color, alpha: u8) -> Result<(), Self::Error> {
-        let eff = mul_alpha(alpha, self.current_opacity());
-        if eff == 0 || !self.raster_clip().contains(pos) {
+        let opacity = self.effective_opacity;
+        if opacity == 0 || !self.effective_clip.contains(pos) {
+            return Ok(());
+        }
+        let eff = if opacity == 255 {
+            alpha
+        } else {
+            mul_alpha(alpha, opacity)
+        };
+        if eff == 0 {
             return Ok(());
         }
         self.inner.blend_pixel(pos, color, eff)
     }
 
     fn fill_rect(&mut self, rect: Rect, color: Color) -> Result<(), Self::Error> {
-        let opacity = self.current_opacity();
+        let opacity = self.effective_opacity;
         if opacity == 0 {
             return Ok(());
         }
-        let clipped = rect.intersect(self.raster_clip());
+        let clipped = rect.intersect(self.effective_clip);
         if clipped.is_empty() {
             return Ok(());
         }

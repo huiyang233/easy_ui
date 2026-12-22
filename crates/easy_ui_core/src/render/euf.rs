@@ -28,7 +28,6 @@ pub const EUF_ENTRY_SIZE: usize = 18;
 
 #[derive(Clone, Copy, Debug)]
 struct EufEntry {
-    codepoint: u32,
     width: u16,
     height: u16,
     advance_x: u16,
@@ -88,7 +87,6 @@ impl<'a> EufFont<'a> {
         let start = EUF_HEADER_SIZE.checked_add(idx.checked_mul(EUF_ENTRY_SIZE)?)?;
         let slice = self.bytes.get(start..start.checked_add(EUF_ENTRY_SIZE)?)?;
         Some(EufEntry {
-            codepoint: read_u32_le(slice, 0)?,
             width: read_u16_le(slice, 4)?,
             height: read_u16_le(slice, 6)?,
             advance_x: read_u16_le(slice, 8)?,
@@ -98,16 +96,22 @@ impl<'a> EufFont<'a> {
         })
     }
 
+    #[inline]
+    fn read_codepoint(&self, idx: usize) -> Option<u32> {
+        let start = EUF_HEADER_SIZE.checked_add(idx.checked_mul(EUF_ENTRY_SIZE)?)?;
+        read_u32_le(self.bytes, start)
+    }
+
     fn find_entry(&self, ch: char) -> Option<EufEntry> {
         let target = ch as u32;
         let mut lo = 0usize;
         let mut hi = self.glyph_count;
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            let entry = self.read_entry(mid)?;
-            if entry.codepoint == target {
-                return Some(entry);
-            } else if entry.codepoint < target {
+            let cp = self.read_codepoint(mid)?;
+            if cp == target {
+                return self.read_entry(mid);
+            } else if cp < target {
                 lo = mid.saturating_add(1);
             } else {
                 hi = mid;

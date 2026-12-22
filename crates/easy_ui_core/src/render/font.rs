@@ -139,6 +139,10 @@ pub fn draw_text_with<R: Renderer>(
     let scale = BuiltinFontMeasurer::scale(font) as i32;
     let fallback_step = 8i32.saturating_mul(scale);
     let line_h = i32::from(fonts.line_height(font));
+    let clip = renderer.clip_bounds();
+    if origin.y >= clip.bottom() || origin.y.saturating_add(line_h) <= clip.top() {
+        return Ok(());
+    }
     let fallback_y_off = line_h.saturating_sub(fallback_step).max(0) / 2;
 
     let mut cursor_x = origin.x;

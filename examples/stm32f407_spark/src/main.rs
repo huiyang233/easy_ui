@@ -98,14 +98,11 @@ fn render_frame_ping_pong<Root, F>(
         let active_buf: &mut [u16] = if use_a { &mut buf_a[..] } else { &mut buf_b[..] };
         let band_rect = Rect::new(0, y as i32, w, band_h);
         {
-            let mut strip = Rgb565StripFramebuffer::new(active_buf, w, h, y, band_h);
+            let mut strip = Rgb565StripFramebuffer::new_be(active_buf, w, h, y, band_h);
             let Ok(()) = app.render_band(state, &mut strip, band_rect, is_last);
         }
         let px_len = (w as usize).saturating_mul(band_h as usize);
-        if let Some(slice) = active_buf.get_mut(..px_len) {
-            for px in slice.iter_mut() {
-                *px = px.swap_bytes();
-            }
+        if let Some(slice) = active_buf.get(..px_len) {
             lcd.start_dma_band(band_rect, slice);
         }
         use_a = !use_a;

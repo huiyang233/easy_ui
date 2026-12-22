@@ -20,11 +20,15 @@ pub struct Rgb565StripFramebuffer<'a> {
     screen_size: Size,
     y_offset: u32,
     band_height: u32,
-    dirty_rect: Rect,
+    big_endian: bool,
+    dirty_min_x: i32,
+    dirty_min_y: i32,
+    dirty_max_x: i32,
+    dirty_max_y: i32,
 }
 
 impl<'a> Rgb565StripFramebuffer<'a> {
-    /// Creates a strip renderer covering `[y_offset .. y_offset + band_height)` of `screen_size`.
+    /// Creates a little-endian strip renderer covering `[y_offset .. y_offset + band_height)` of `screen_size`.
     #[must_use]
     pub fn new(
         buffer: &'a mut [u16],
@@ -33,6 +37,29 @@ impl<'a> Rgb565StripFramebuffer<'a> {
         y_offset: u32,
         band_height: u32,
     ) -> Self {
+        Self::with_endian(buffer, screen_width, screen_height, y_offset, band_height, false)
+    }
+
+    /// Creates a big-endian (byte-swapped) strip renderer for zero-swap SPI/FSMC DMA streaming.
+    #[must_use]
+    pub fn new_be(
+        buffer: &'a mut [u16],
+        screen_width: u32,
+        screen_height: u32,
+        y_offset: u32,
+        band_height: u32,
+    ) -> Self {
+        Self::with_endian(buffer, screen_width, screen_height, y_offset, band_height, true)
+    }
+
+    fn with_endian(
+        buffer: &'a mut [u16],
+        screen_width: u32,
+        screen_height: u32,
+        y_offset: u32,
+        band_height: u32,
+        big_endian: bool,
+    ) -> Self {
         let clamped_y = y_offset.min(screen_height);
         let max_h = screen_height.saturating_sub(clamped_y);
         Self {
@@ -40,7 +67,11 @@ impl<'a> Rgb565StripFramebuffer<'a> {
             screen_size: Size::new(screen_width, screen_height),
             y_offset: clamped_y,
             band_height: band_height.min(max_h),
-            dirty_rect: Rect::ZERO,
+            big_endian,
+            dirty_min_x: i32::MAX,
+            dirty_min_y: i32::MAX,
+            dirty_max_x: i32::MIN,
+            dirty_max_y: i32::MIN,
         }
     }
 
@@ -50,7 +81,10 @@ impl<'a> Rgb565StripFramebuffer<'a> {
         let max_h = self.screen_size.height.saturating_sub(clamped_y);
         self.y_offset = clamped_y;
         self.band_height = band_height.min(max_h);
-        self.dirty_rect = Rect::ZERO;
+        self.dirty_min_x = i32::MAX;
+        self.dirty_min_y = i32::MAX;
+        self.dirty_max_x = i32::MIN;
+        self.dirty_max_y = i32::MIN;
     }
 
     /// Returns the screen-space rectangle of the active strip band.
@@ -76,7 +110,43 @@ impl<'a> Rgb565StripFramebuffer<'a> {
     /// Returns the minimal screen-space dirty bounding box modified within this band.
     #[must_use]
     pub const fn dirty_rect(&self) -> Rect {
-        self.dirty_rect
+        if self.dirty_min_x >= self.dirty_max_x || self.dirty_min_y >= self.dirty_max_y {
+            Rect::ZERO
+        } else {
+            Rect::new(
+                self.dirty_min_x,
+                self.dirty_min_y,
+                self.dirty_max_x.saturating_sub(self.dirty_min_x) as u32,
+                self.dirty_max_y.saturating_sub(self.dirty_min_y) as u32,
+            )
+        }
+    }
+
+    #[inline]
+    fn mark_dirty_point(&mut self, x: i32, y: i32) {
+        if x < self.dirty_min_x {
+            self.dirty_min_x = x;
+        }
+        if y < self.dirty_min_y {
+            self.dirty_min_y = y;
+        }
+        let x1 = x.saturating_add(1);
+        let y1 = y.saturating_add(1);
+        if x1 > self.dirty_max_x {
+            self.dirty_max_x = x1;
+        }
+        if y1 > self.dirty_max_y {
+            self.dirty_max_y = y1;
+        }
+    }
+
+    #[inline]
+    const fn encode(&self, px: Rgb565) -> u16 {
+        if self.big_endian {
+            px.0.swap_bytes()
+        } else {
+            px.0
+        }
     }
 }
 
@@ -87,6 +157,7 @@ impl Renderer for Rgb565StripFramebuffer<'_> {
         self.screen_size
     }
 
+    #[inline]
     fn draw_pixel(&mut self, pos: Point, color: Color) -> Result<(), Self::Error> {
         if pos.x < 0 || pos.y < 0 {
             return Ok(());
@@ -103,14 +174,15 @@ impl Renderer for Rgb565StripFramebuffer<'_> {
         let idx = (local_y as usize)
             .saturating_mul(self.screen_size.width as usize)
             .saturating_add(x as usize);
+        let next = self.encode(color.to_rgb565());
         if let Some(pixel) = self.buffer.get_mut(idx) {
-            let next = color.to_rgb565().0;
             *pixel = next;
-            self.dirty_rect = self.dirty_rect.union(Rect::new(pos.x, pos.y, 1, 1));
+            self.mark_dirty_point(pos.x, pos.y);
         }
         Ok(())
     }
 
+    #[inline]
     fn blend_pixel(&mut self, pos: Point, color: Color, alpha: u8) -> Result<(), Self::Error> {
         if alpha == 0 || pos.x < 0 || pos.y < 0 {
             return Ok(());
@@ -130,11 +202,14 @@ impl Renderer for Rgb565StripFramebuffer<'_> {
         let idx = (local_y as usize)
             .saturating_mul(self.screen_size.width as usize)
             .saturating_add(x as usize);
+        let fg = color.to_rgb565();
+        let be = self.big_endian;
         if let Some(pixel) = self.buffer.get_mut(idx) {
-            let bg = Rgb565(*pixel);
-            let next = Rgb565::blend(bg, color.to_rgb565(), alpha).0;
+            let bg = if be { Rgb565(pixel.swap_bytes()) } else { Rgb565(*pixel) };
+            let blended = Rgb565::blend(bg, fg, alpha).0;
+            let next = if be { blended.swap_bytes() } else { blended };
             *pixel = next;
-            self.dirty_rect = self.dirty_rect.union(Rect::new(pos.x, pos.y, 1, 1));
+            self.mark_dirty_point(pos.x, pos.y);
         }
         Ok(())
     }
@@ -145,7 +220,7 @@ impl Renderer for Rgb565StripFramebuffer<'_> {
         if clipped.is_empty() {
             return Ok(());
         }
-        let raw = color.to_rgb565().0;
+        let raw = self.encode(color.to_rgb565());
         let stride = self.screen_size.width as usize;
         let x0 = clipped.left() as usize;
         let x1 = clipped.right() as usize;
@@ -158,7 +233,18 @@ impl Renderer for Rgb565StripFramebuffer<'_> {
                 row.fill(raw);
             }
         }
-        self.dirty_rect = self.dirty_rect.union(clipped);
+        if clipped.left() < self.dirty_min_x {
+            self.dirty_min_x = clipped.left();
+        }
+        if clipped.top() < self.dirty_min_y {
+            self.dirty_min_y = clipped.top();
+        }
+        if clipped.right() > self.dirty_max_x {
+            self.dirty_max_x = clipped.right();
+        }
+        if clipped.bottom() > self.dirty_max_y {
+            self.dirty_max_y = clipped.bottom();
+        }
         Ok(())
     }
 }

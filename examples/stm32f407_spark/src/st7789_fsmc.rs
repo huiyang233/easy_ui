@@ -34,24 +34,18 @@ const FSMC_BTR3_ADDR: *mut u32 = 0xA000_0014 as *mut u32;
 const FSMC_BWTR3_ADDR: *mut u32 = 0xA000_0114 as *mut u32;
 
 /// STM32F407 DMA2 Stream 0 registers (RM0090: only DMA2 supports Memory-to-Memory -> FSMC).
-#[cfg(feature = "strip-dma")]
 const DMA2_LISR_ADDR: *const u32 = 0x4002_6400 as *const u32;
-#[cfg(feature = "strip-dma")]
 const DMA2_LIFCR_ADDR: *mut u32 = 0x4002_6408 as *mut u32;
-#[cfg(feature = "strip-dma")]
 const DMA2_S0CR_ADDR: *mut u32 = 0x4002_6410 as *mut u32;
-#[cfg(feature = "strip-dma")]
 const DMA2_S0NDTR_ADDR: *mut u32 = 0x4002_6414 as *mut u32;
-#[cfg(feature = "strip-dma")]
 const DMA2_S0PAR_ADDR: *mut u32 = 0x4002_6418 as *mut u32;
-#[cfg(feature = "strip-dma")]
 const DMA2_S0M0AR_ADDR: *mut u32 = 0x4002_641C as *mut u32;
+const DMA2_S0FCR_ADDR: *mut u32 = 0x4002_6424 as *mut u32;
 
 /// ST7789V3 display driver over STM32F407 FSMC 8080 parallel bus.
 pub struct St7789Fsmc<'d> {
     rst: Output<'d>,
     bl: Output<'d>,
-    #[cfg(feature = "strip-dma")]
     dma_busy: bool,
 }
 
@@ -72,7 +66,6 @@ impl<'d> St7789Fsmc<'d> {
         let mut lcd = Self {
             rst,
             bl,
-            #[cfg(feature = "strip-dma")]
             dma_busy: false,
         };
         lcd.init_st7789v3().await;
@@ -80,7 +73,6 @@ impl<'d> St7789Fsmc<'d> {
         // Switch FSMC write timing to high-speed mode after ST7789 init (ADDSET=3, DATAST=2)
         set_fsmc_fast_write_timing();
 
-        #[cfg(feature = "strip-dma")]
         pac::RCC.ahb1enr().modify(|w| w.set_dma2en(true));
 
         // Turn on backlight
@@ -143,7 +135,7 @@ impl<'d> St7789Fsmc<'d> {
     }
 
     /// Waits for any in-flight DMA2 Stream 0 FSMC transfer to complete.
-    #[cfg(feature = "strip-dma")]
+    #[allow(dead_code)]
     pub fn wait_dma(&mut self) {
         if !self.dma_busy {
             return;
@@ -157,12 +149,42 @@ impl<'d> St7789Fsmc<'d> {
         self.dma_busy = false;
     }
 
+    /// Starts a raw DMA2 Stream 0 M2M transfer from `src_ptr` to FSMC.
+    /// Uses 32-bit FIFO INCR4 source bursts when 4-byte aligned (up to 262,140 bytes in a single transfer!).
+    #[allow(dead_code)]
+    fn start_dma_raw(&mut self, src_ptr: *const u8, byte_len: u32) {
+        let use_word_burst = (src_ptr as usize).is_multiple_of(4) && byte_len.is_multiple_of(4);
+        let (ndtr, cr, fcr) = if use_word_burst {
+            // 32-bit source (PSIZE=0b10), 8-bit dest (MSIZE=0b00), PBURST=INCR4 (0b01),
+            // FIFO enabled (DMDIS=1, FTH=11 full 16-byte FIFO) -> 4x less AHB bus contention!
+            let words = byte_len / 4;
+            let cr: u32 = (0b10 << 6) | (1 << 9) | (0b10 << 11) | (0b10 << 16) | (0b01 << 21) | 1;
+            let fcr: u32 = (1 << 2) | 0b11;
+            (words, cr, fcr)
+        } else {
+            let cr: u32 = (0b10 << 6) | (1 << 9) | (0b10 << 16) | 1;
+            (byte_len, cr, 0u32)
+        };
+        // SAFETY: Caller guarantees `src_ptr..src_ptr+byte_len` stays valid & immutable until `wait_dma()`.
+        unsafe {
+            write_volatile(DMA2_S0CR_ADDR, 0);
+            while (read_volatile(DMA2_S0CR_ADDR) & 1) != 0 {}
+            write_volatile(DMA2_LIFCR_ADDR, 0x3D);
+            write_volatile(DMA2_S0FCR_ADDR, fcr);
+            write_volatile(DMA2_S0PAR_ADDR, src_ptr as u32);
+            write_volatile(DMA2_S0M0AR_ADDR, FSMC_DATA_ADDR as u32);
+            write_volatile(DMA2_S0NDTR_ADDR, ndtr);
+            write_volatile(DMA2_S0CR_ADDR, cr);
+        }
+        self.dma_busy = true;
+    }
+
     /// Starts an asynchronous hardware DMA2 Stream 0 M2M transfer of a big-endian byte-swapped
     /// RGB565 strip directly to the ST7789 FSMC data register (`0x6804_0000`).
     ///
     /// The caller MUST keep `pixels_be` immutable until the next [`Self::wait_dma`] call
     /// (ping-pong buffer swap).
-    #[cfg(feature = "strip-dma")]
+    #[allow(dead_code)]
     pub fn start_dma_band(&mut self, band_rect: Rect, pixels_be: &[u16]) {
         self.wait_dma();
         if band_rect.is_empty() || pixels_be.is_empty() {
@@ -182,27 +204,31 @@ impl<'d> St7789Fsmc<'d> {
             return;
         }
         self.set_window(x0, y0, x1, y1);
-
         let byte_len = (pixels_be.len() * 2).min(65535) as u32;
-        // DMA2 Stream 0 M2M:
-        // - DIR = 0b10 (bits 7:6 = Memory-to-Memory: PAR = source RAM, M0AR = dest FSMC)
-        // - PINC = 1 (bit 9 = increment source RAM byte pointer)
-        // - MINC = 0 (bit 10 = fixed FSMC data address)
-        // - PSIZE = 0b00 (8-bit), MSIZE = 0b00 (8-bit)
-        // - PL = 0b10 (High priority, bits 17:16)
-        // - EN = 1 (bit 0)
-        let cr: u32 = (0b10 << 6) | (1 << 9) | (0b10 << 16) | 1;
-        // SAFETY: `pixels_be` lives in static ping-pong memory and stays untouched until `wait_dma()`.
-        unsafe {
-            write_volatile(DMA2_S0CR_ADDR, 0);
-            while (read_volatile(DMA2_S0CR_ADDR) & 1) != 0 {}
-            write_volatile(DMA2_LIFCR_ADDR, 0x3D);
-            write_volatile(DMA2_S0PAR_ADDR, pixels_be.as_ptr() as u32);
-            write_volatile(DMA2_S0M0AR_ADDR, FSMC_DATA_ADDR as u32);
-            write_volatile(DMA2_S0NDTR_ADDR, byte_len);
-            write_volatile(DMA2_S0CR_ADDR, cr);
+        self.start_dma_raw(pixels_be.as_ptr().cast::<u8>(), byte_len);
+    }
+
+    /// Flushes a full 240x240 big-endian RGB565 framebuffer via hardware DMA2.
+    /// Uses a single 28,800-word FIFO burst transfer when 4-byte aligned.
+    #[allow(dead_code)]
+    pub fn flush_full_dma(&mut self, fb_be: &[u16]) {
+        self.wait_dma();
+        self.set_window(0, 0, LCD_WIDTH - 1, LCD_HEIGHT - 1);
+        let total_bytes = (fb_be.len() * 2) as u32;
+        if (fb_be.as_ptr() as usize).is_multiple_of(4) && total_bytes.is_multiple_of(4) {
+            self.start_dma_raw(fb_be.as_ptr().cast::<u8>(), total_bytes);
+            self.wait_dma();
+        } else {
+            let half_px = fb_be.len() / 2;
+            let first_bytes = (half_px * 2) as u32;
+            let second_bytes = ((fb_be.len() - half_px) * 2) as u32;
+            self.start_dma_raw(fb_be.as_ptr().cast::<u8>(), first_bytes);
+            self.wait_dma();
+            // SAFETY: `half_px <= fb_be.len()`.
+            let second_ptr = unsafe { fb_be.as_ptr().add(half_px).cast::<u8>() };
+            self.start_dma_raw(second_ptr, second_bytes);
+            self.wait_dma();
         }
-        self.dma_busy = true;
     }
 
     async fn init_st7789v3(&mut self) {

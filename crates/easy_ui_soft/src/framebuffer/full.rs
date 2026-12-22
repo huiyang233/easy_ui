@@ -118,29 +118,86 @@ impl Renderer for Rgb32Framebuffer<'_> {
 pub struct Rgb565Framebuffer<'a> {
     buffer: &'a mut [u16],
     size: Size,
-    dirty_rect: Rect,
+    big_endian: bool,
+    dirty_min_x: i32,
+    dirty_min_y: i32,
+    dirty_max_x: i32,
+    dirty_max_y: i32,
 }
 
 impl<'a> Rgb565Framebuffer<'a> {
-    /// Binds an external RGB565 pixel buffer (zero-copy).
+    /// Binds an external little-endian RGB565 pixel buffer (zero-copy).
     #[must_use]
     pub fn new(buffer: &'a mut [u16], width: u32, height: u32) -> Self {
+        Self::with_endian(buffer, width, height, false)
+    }
+
+    /// Binds an external big-endian (byte-swapped) RGB565 pixel buffer for zero-swap SPI/FSMC DMA streaming.
+    #[must_use]
+    pub fn new_be(buffer: &'a mut [u16], width: u32, height: u32) -> Self {
+        Self::with_endian(buffer, width, height, true)
+    }
+
+    const fn with_endian(buffer: &'a mut [u16], width: u32, height: u32, big_endian: bool) -> Self {
         Self {
             buffer,
             size: Size::new(width, height),
-            dirty_rect: Rect::ZERO,
+            big_endian,
+            dirty_min_x: i32::MAX,
+            dirty_min_y: i32::MAX,
+            dirty_max_x: i32::MIN,
+            dirty_max_y: i32::MIN,
+        }
+    }
+
+    #[inline]
+    fn mark_dirty_point(&mut self, x: i32, y: i32) {
+        if x < self.dirty_min_x {
+            self.dirty_min_x = x;
+        }
+        if y < self.dirty_min_y {
+            self.dirty_min_y = y;
+        }
+        let x1 = x.saturating_add(1);
+        let y1 = y.saturating_add(1);
+        if x1 > self.dirty_max_x {
+            self.dirty_max_x = x1;
+        }
+        if y1 > self.dirty_max_y {
+            self.dirty_max_y = y1;
         }
     }
 
     /// Returns the minimal bounding box of pixels modified since the last clear (for SPI/DMA partial refresh).
     #[must_use]
     pub const fn dirty_rect(&self) -> Rect {
-        self.dirty_rect
+        if self.dirty_min_x >= self.dirty_max_x || self.dirty_min_y >= self.dirty_max_y {
+            Rect::ZERO
+        } else {
+            Rect::new(
+                self.dirty_min_x,
+                self.dirty_min_y,
+                self.dirty_max_x.saturating_sub(self.dirty_min_x) as u32,
+                self.dirty_max_y.saturating_sub(self.dirty_min_y) as u32,
+            )
+        }
     }
 
     /// Clears the dirty-rect tracking state.
     pub fn clear_dirty(&mut self) {
-        self.dirty_rect = Rect::ZERO;
+        self.dirty_min_x = i32::MAX;
+        self.dirty_min_y = i32::MAX;
+        self.dirty_max_x = i32::MIN;
+        self.dirty_max_y = i32::MIN;
+    }
+
+    #[inline]
+    const fn encode(&self, px: Rgb565) -> u16 {
+        if self.big_endian {
+            px.0.swap_bytes()
+        } else {
+            px.0
+        }
     }
 }
 
@@ -151,6 +208,7 @@ impl Renderer for Rgb565Framebuffer<'_> {
         self.size
     }
 
+    #[inline]
     fn draw_pixel(&mut self, pos: Point, color: Color) -> Result<(), Self::Error> {
         if pos.x < 0 || pos.y < 0 {
             return Ok(());
@@ -163,16 +221,17 @@ impl Renderer for Rgb565Framebuffer<'_> {
         let idx = (y as usize)
             .saturating_mul(self.size.width as usize)
             .saturating_add(x as usize);
-        if let Some(pixel) = self.buffer.get_mut(idx) {
-            let next = color.to_rgb565().0;
-            if *pixel != next {
-                *pixel = next;
-                self.dirty_rect = self.dirty_rect.union(Rect::new(pos.x, pos.y, 1, 1));
-            }
+        let next = self.encode(color.to_rgb565());
+        if let Some(pixel) = self.buffer.get_mut(idx)
+            && *pixel != next
+        {
+            *pixel = next;
+            self.mark_dirty_point(pos.x, pos.y);
         }
         Ok(())
     }
 
+    #[inline]
     fn blend_pixel(&mut self, pos: Point, color: Color, alpha: u8) -> Result<(), Self::Error> {
         if alpha == 0 || pos.x < 0 || pos.y < 0 {
             return Ok(());
@@ -188,12 +247,15 @@ impl Renderer for Rgb565Framebuffer<'_> {
         let idx = (y as usize)
             .saturating_mul(self.size.width as usize)
             .saturating_add(x as usize);
+        let fg = color.to_rgb565();
+        let be = self.big_endian;
         if let Some(pixel) = self.buffer.get_mut(idx) {
-            let bg = Rgb565(*pixel);
-            let next = Rgb565::blend(bg, color.to_rgb565(), alpha).0;
+            let bg = if be { Rgb565(pixel.swap_bytes()) } else { Rgb565(*pixel) };
+            let blended = Rgb565::blend(bg, fg, alpha).0;
+            let next = if be { blended.swap_bytes() } else { blended };
             if *pixel != next {
                 *pixel = next;
-                self.dirty_rect = self.dirty_rect.union(Rect::new(pos.x, pos.y, 1, 1));
+                self.mark_dirty_point(pos.x, pos.y);
             }
         }
         Ok(())
@@ -206,7 +268,7 @@ impl Renderer for Rgb565Framebuffer<'_> {
             return Ok(());
         }
         // Convert once outside the loop for zero per-pixel conversion overhead during fill
-        let raw = color.to_rgb565().0;
+        let raw = self.encode(color.to_rgb565());
         let stride = self.size.width as usize;
         let x0 = clipped.left() as usize;
         let x1 = clipped.right() as usize;
@@ -218,7 +280,18 @@ impl Renderer for Rgb565Framebuffer<'_> {
                 row.fill(raw);
             }
         }
-        self.dirty_rect = self.dirty_rect.union(clipped);
+        if clipped.left() < self.dirty_min_x {
+            self.dirty_min_x = clipped.left();
+        }
+        if clipped.top() < self.dirty_min_y {
+            self.dirty_min_y = clipped.top();
+        }
+        if clipped.right() > self.dirty_max_x {
+            self.dirty_max_x = clipped.right();
+        }
+        if clipped.bottom() > self.dirty_max_y {
+            self.dirty_max_y = clipped.bottom();
+        }
         Ok(())
     }
 }
