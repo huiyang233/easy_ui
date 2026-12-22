@@ -37,6 +37,8 @@ struct CliArgs {
     out: PathBuf,
     size: f32,
     collection_index: u32,
+    gamma: f32,
+    mono: bool,
     scan_dirs: Vec<PathBuf>,
     presets: Vec<String>,
     extra_chars: String,
@@ -49,6 +51,8 @@ fn parse_args() -> Result<CliArgs, String> {
     let mut out = None;
     let mut size = 16.0f32;
     let mut collection_index = 0u32;
+    let mut gamma = 1.0f32;
+    let mut mono = false;
     let mut scan_dirs = Vec::new();
     let mut presets = Vec::new();
     let mut extra_chars = String::new();
@@ -72,6 +76,16 @@ fn parse_args() -> Result<CliArgs, String> {
                 let val = args.next().ok_or("Missing value for --index")?;
                 collection_index = val.parse::<u32>().map_err(|_| "Invalid --index number")?;
             }
+            "--gamma" => {
+                let val = args.next().ok_or("Missing value for --gamma")?;
+                gamma = val
+                    .parse::<f32>()
+                    .map_err(|_| "Invalid --gamma number (e.g. 0.55)")?
+                    .clamp(0.1, 3.0);
+            }
+            "--mono" => {
+                mono = true;
+            }
             "--scan-dir" => {
                 let val = args.next().ok_or("Missing value for --scan-dir")?;
                 scan_dirs.push(PathBuf::from(val));
@@ -90,7 +104,7 @@ fn parse_args() -> Result<CliArgs, String> {
             }
             "--help" | "-h" => {
                 return Err(
-                    "Usage: easy_ui_fontgen --ttf <font> --out <out.euf> [--size 16] [--index 0] [--preset ascii|common] [--scan-dir <dir>] [--chars <str>] [--chars-file <file>]"
+                    "Usage: easy_ui_fontgen --ttf <font> --out <out.euf> [--size 16] [--gamma 0.55] [--mono] [--index 0] [--preset ascii|common] [--scan-dir <dir>] [--chars <str>] [--chars-file <file>]"
                         .to_string(),
                 );
             }
@@ -106,6 +120,8 @@ fn parse_args() -> Result<CliArgs, String> {
         out,
         size,
         collection_index,
+        gamma,
+        mono,
         scan_dirs,
         presets,
         extra_chars,
@@ -152,12 +168,29 @@ fn extract_string_literal_chars(src: &str, charset: &mut BTreeSet<char>) {
     }
 }
 
-fn pack_4bit(bitmap: &[u8]) -> Vec<u8> {
+#[inline]
+fn quantize_4bit(alpha: u8, gamma: f32, mono: bool) -> u8 {
+    if alpha == 0 {
+        return 0;
+    }
+    if mono {
+        return if alpha >= 105 { 15 } else { 0 };
+    }
+    let norm = f32::from(alpha) / 255.0;
+    let boosted = if (gamma - 1.0).abs() > 0.01 {
+        norm.powf(gamma)
+    } else {
+        norm
+    };
+    ((boosted * 15.0) + 0.5).clamp(0.0, 15.0) as u8
+}
+
+fn pack_4bit(bitmap: &[u8], gamma: f32, mono: bool) -> Vec<u8> {
     let mut out = Vec::with_capacity(bitmap.len().div_ceil(2));
     let mut iter = bitmap.iter().copied();
     while let Some(a0) = iter.next() {
-        let hi = (a0 >> 4) & 0x0F;
-        let lo = iter.next().map_or(0, |a1| (a1 >> 4) & 0x0F);
+        let hi = quantize_4bit(a0, gamma, mono);
+        let lo = iter.next().map_or(0, |a1| quantize_4bit(a1, gamma, mono));
         out.push((hi << 4) | lo);
     }
     out
@@ -242,7 +275,7 @@ fn run() -> Result<(), String> {
             .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
 
         let data_offset = data_pool.len() as u32;
-        let packed = pack_4bit(&bitmap);
+        let packed = pack_4bit(&bitmap, cli.gamma, cli.mono);
         data_pool.extend_from_slice(&packed);
 
         entries.push((ch as u32, width, height, advance_x, offset_x, offset_y, data_offset));
