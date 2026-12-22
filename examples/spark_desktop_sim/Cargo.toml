@@ -1,0 +1,16 @@
+[package]
+name = "easy_ui_spark_sim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "1:1 desktop simulator running the exact shared STM32F407 Spark V1 240x240 UI"
+
+[dependencies]
+easy_ui_core = { workspace = true, features = ["perf-overlay"] }
+easy_ui_image = { workspace = true, features = ["macros"] }
+easy_ui_soft.workspace = true
+softbuffer.workspace = true
+winit.workspace = true
+
+[lints]
+workspace = true
