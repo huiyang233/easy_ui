@@ -174,6 +174,7 @@ cargo run -p easy_ui_fontgen -- \
 - [Architecture Guide](./ARCHITECTURE.md) — Internal design, layout pass, rendering pipeline, and memory model.
 - [Contributing Guide](./CONTRIBUTING.md) — Coding standards, widget authoring checklist, and safety rules.
 - [ESP32-C6 Wokwi Example](./examples/wokwi_esp32c6) — Running Easy UI on a simulated ESP32-C6 + ILI9341 SPI display with rotary encoder.
+- [STM32F407 Spark V1 Async Example](./examples/stm32f407_spark) — Full-async `embassy-stm32` Smart Dashboard on RT-Thread Spark V1 (240×240 FSMC 8080 ST7789V3 + EXTI buttons).
 
 ## License
 

@@ -174,6 +174,7 @@ cargo run -p easy_ui_fontgen -- \
 - [架构设计文档](./ARCHITECTURE.md) — 渲染管线、布局模型、输入系统与内存布局详解。
 - [开发与贡献规范](./CONTRIBUTING.md) — 代码风格、组件开发清单与安全约束。
 - [ESP32-C6 Wokwi 示例](./examples/wokwi_esp32c6) — 在 ESP32-C6 + ILI9341 SPI 彩屏与编码器模拟器上运行 Easy UI。
+- [STM32F407 星火一号全异步示例](./examples/stm32f407_spark) — 基于最新 `embassy-stm32` 的全异步智能仪表盘（240×240 FSMC 8080 ST7789V3 + 硬件 EXTI 按键）。
 
 ## 开源协议
 

@@ -19,7 +19,7 @@ members = [
     "examples/lazy_multipage",
     "examples/smart_dashboard",
 ]
-exclude = ["examples/wokwi_esp32c6"]
+exclude = ["examples/wokwi_esp32c6", "examples/stm32f407_spark"]
 
 [workspace.package]
 version = "0.1.0"
