@@ -92,8 +92,8 @@ impl ImageDemoState {
         self.source = src;
         match src {
             DynamicSource::NoAllocBmp => {
-                if let Some(bmp) = decode_bmp(RAW_BMP_BYTES)
-                    && bmp.decode_rgb565_into(&mut self.bmp_stack_buf).is_some()
+                if let Ok(bmp) = decode_bmp(RAW_BMP_BYTES)
+                    && bmp.decode_rgb565_into(&mut self.bmp_stack_buf).is_ok()
                 {
                     self.bmp_ready = true;
                     self.info_text = format!(

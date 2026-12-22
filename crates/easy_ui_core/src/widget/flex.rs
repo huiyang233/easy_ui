@@ -2,7 +2,7 @@
 
 use crate::geometry::{Rect, Size};
 use crate::impl_styled;
-use crate::input::{PointerEvent, UiEvent};
+use crate::input::{EventResult, PointerEvent, UiEvent};
 use crate::layout::{EventCtx, FlexDirection, LayoutCtx, RenderCtx, ScrollState};
 use crate::render::{Renderer, render_box};
 use crate::style::{MainAlign, Style};
@@ -357,7 +357,7 @@ where
         rect: Rect,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> Option<Msg> {
+    ) -> EventResult<Msg> {
         let content_rect = rect.inset(self.style.padding);
         let prev_inherited = ctx.inherited;
         ctx.inherited = ctx.inherited.inherit(&self.style);
@@ -378,7 +378,7 @@ where
 
         // Children consume events first so dragging Slider/Canvas or scrolling an inner ListView does not scroll the outer page
         let mut cursor_main = start_offset;
-        let msg = self.children.handle_children_event(
+        let mut res = self.children.handle_children_event(
             state,
             content_rect,
             self.direction,
@@ -395,33 +395,33 @@ where
             UiEvent::Pointer(PointerEvent::DragEnd { .. } | PointerEvent::Cancel) => {
                 self.scroll.end_drag();
             }
-            UiEvent::Pointer(PointerEvent::Scroll(delta)) if !ctx.handled => {
+            UiEvent::Pointer(PointerEvent::Scroll(delta)) if !res.is_handled() => {
                 if self.scroll.scroll_by(delta) {
                     ctx.changed = true;
-                    ctx.consume();
+                    res = EventResult::Consumed;
                 }
             }
-            UiEvent::Pointer(PointerEvent::DragStart { start, .. }) if !ctx.handled => {
+            UiEvent::Pointer(PointerEvent::DragStart { start, .. }) if !res.is_handled() => {
                 if self.scroll.max_scroll() > 0 && content_rect.contains(start) {
                     self.scroll.begin_drag();
-                    ctx.consume();
+                    res = EventResult::Consumed;
                 }
             }
-            UiEvent::Pointer(PointerEvent::DragMove { delta, .. }) if !ctx.handled => {
+            UiEvent::Pointer(PointerEvent::DragMove { delta, .. }) if !res.is_handled() => {
                 let d = match self.direction {
                     FlexDirection::Column => delta.y,
                     FlexDirection::Row => delta.x,
                 };
                 if self.scroll.drag_by(d) {
                     ctx.changed = true;
-                    ctx.consume();
+                    res = EventResult::Consumed;
                 }
             }
             _ => {}
         }
 
         ctx.inherited = prev_inherited;
-        msg
+        res
     }
 
     fn tick(&mut self, dt_ms: u32) -> bool {
@@ -445,7 +445,7 @@ where
         rect: Rect,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> (bool, Option<Msg>) {
+    ) -> EventResult<Msg> {
         self.children
             .handle_children_overlay_event(state, rect, event, ctx)
     }

@@ -1,7 +1,7 @@
 //! Zero-allocation static heterogeneous child list (supports chained `.child(...)` and tuple `.children((a, b, c))`).
 
 use crate::geometry::{Point, Rect, Size};
-use crate::input::UiEvent;
+use crate::input::{EventResult, UiEvent};
 use crate::layout::{EventCtx, FlexDirection, LayoutCtx, RenderCtx};
 use crate::render::Renderer;
 use crate::style::{CrossAlign, Position};
@@ -99,7 +99,7 @@ pub trait ChildList<State, Msg> {
         cursor_main: &mut i32,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> Option<Msg>;
+    ) -> EventResult<Msg>;
 
     /// Advances animations across all children.
     fn tick_children(&mut self, dt_ms: u32) -> bool;
@@ -119,7 +119,7 @@ pub trait ChildList<State, Msg> {
         rect: Rect,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> (bool, Option<Msg>);
+    ) -> EventResult<Msg>;
 }
 
 impl<State, Msg> ChildList<State, Msg> for EmptyChildren {
@@ -167,8 +167,8 @@ impl<State, Msg> ChildList<State, Msg> for EmptyChildren {
         _cursor_main: &mut i32,
         _event: UiEvent,
         _ctx: &mut EventCtx<'_>,
-    ) -> Option<Msg> {
-        None
+    ) -> EventResult<Msg> {
+        EventResult::Ignored
     }
 
     fn tick_children(&mut self, _dt_ms: u32) -> bool {
@@ -190,8 +190,8 @@ impl<State, Msg> ChildList<State, Msg> for EmptyChildren {
         _rect: Rect,
         _event: UiEvent,
         _ctx: &mut EventCtx<'_>,
-    ) -> (bool, Option<Msg>) {
-        (false, None)
+    ) -> EventResult<Msg> {
+        EventResult::Ignored
     }
 }
 
@@ -417,7 +417,7 @@ fn handle_one_child_event<State, Msg, W: Widget<State, Msg>>(
     cursor_main: &mut i32,
     event: UiEvent,
     ctx: &mut EventCtx<'_>,
-) -> Option<Msg> {
+) -> EventResult<Msg> {
     let layout_ctx = LayoutCtx {
         theme: ctx.theme,
         inherited: ctx.inherited,
@@ -520,8 +520,8 @@ where
         cursor_main: &mut i32,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> Option<Msg> {
-        let head_msg = self.head.handle_children_event(
+    ) -> EventResult<Msg> {
+        let head_res = self.head.handle_children_event(
             state,
             content_rect,
             dir,
@@ -533,8 +533,8 @@ where
             event,
             ctx,
         );
-        if head_msg.is_some() {
-            return head_msg;
+        if head_res.is_handled() {
+            return head_res;
         }
         handle_one_child_event(
             &mut self.tail,
@@ -573,10 +573,10 @@ where
         rect: Rect,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> (bool, Option<Msg>) {
-        let (consumed, msg) = self.tail.handle_overlay_event(state, rect, event, ctx);
-        if consumed {
-            return (true, msg);
+    ) -> EventResult<Msg> {
+        let res = self.tail.handle_overlay_event(state, rect, event, ctx);
+        if res.is_handled() {
+            return res;
         }
         self.head
             .handle_children_overlay_event(state, rect, event, ctx)
@@ -656,9 +656,9 @@ macro_rules! impl_child_list_tuple {
                 cursor_main: &mut i32,
                 event: UiEvent,
                 ctx: &mut EventCtx<'_>,
-            ) -> Option<Msg> {
+            ) -> EventResult<Msg> {
                 $(
-                    if let Some(msg) = handle_one_child_event(
+                    let res = handle_one_child_event(
                         &mut self.$idx,
                         state,
                         content_rect,
@@ -670,11 +670,12 @@ macro_rules! impl_child_list_tuple {
                         cursor_main,
                         event,
                         ctx,
-                    ) {
-                        return Some(msg);
+                    );
+                    if res.is_handled() {
+                        return res;
                     }
                 )+
-                None
+                EventResult::Ignored
             }
 
             fn tick_children(&mut self, dt_ms: u32) -> bool {
@@ -705,14 +706,14 @@ macro_rules! impl_child_list_tuple {
                 rect: Rect,
                 event: UiEvent,
                 ctx: &mut EventCtx<'_>,
-            ) -> (bool, Option<Msg>) {
+            ) -> EventResult<Msg> {
                 $(
-                    let (consumed, msg) = self.$idx.handle_overlay_event(state, rect, event, ctx);
-                    if consumed {
-                        return (true, msg);
+                    let res = self.$idx.handle_overlay_event(state, rect, event, ctx);
+                    if res.is_handled() {
+                        return res;
                     }
                 )+
-                (false, None)
+                EventResult::Ignored
             }
         }
     };

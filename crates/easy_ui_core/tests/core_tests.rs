@@ -397,8 +397,8 @@ fn test_euf_zero_copy_font_parse_and_lookup() {
     bytes[31] = 0x40;
 
     let font = EufFont::parse(&bytes);
-    assert!(font.is_some());
-    if let Some(f) = font {
+    assert!(font.is_ok());
+    if let Ok(f) = font {
         assert_eq!(f.line_height(), 16);
         assert_eq!(f.glyph_count(), 1);
         assert_eq!(f.advance_x(FontId::SMALL, '中'), Some(16));

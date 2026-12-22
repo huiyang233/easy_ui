@@ -6,6 +6,7 @@
 pub mod anim;
 pub mod app;
 pub mod color;
+pub mod error;
 pub mod geometry;
 pub mod input;
 pub mod layout;
@@ -20,10 +21,11 @@ pub mod prelude {
     pub use crate::anim::{Animatable, Animated, Easing};
     pub use crate::app::{App, OverlayCorner, PerfOverlayConfig, PerfStats};
     pub use crate::color::{Color, Mono, Rgb565};
+    pub use crate::error::{AssetError, BufferError, UiError};
     pub use crate::geometry::{Edges, Length, LengthExt, Percent, Point, Px, Rect, Size};
     pub use crate::input::{
-        DefaultInputMapper, DefaultKey, FocusRingStyle, GestureConfig, InputMapper, KeyState,
-        NavEvent, PointerEvent, RawInput, SwipeDirection, TouchState, UiEvent,
+        DefaultInputMapper, DefaultKey, EventResult, FocusRingStyle, GestureConfig, InputMapper,
+        KeyState, NavEvent, PointerEvent, RawInput, SwipeDirection, TouchState, UiEvent,
     };
     pub use crate::layout::{EditNavAction, EventCtx, FlexDirection, LayoutCtx, RenderCtx};
     pub use crate::nav::{LazyRouter, NavStack, PageTransition, Router};

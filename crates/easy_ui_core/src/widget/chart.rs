@@ -3,7 +3,7 @@
 use crate::color::Color;
 use crate::geometry::{Edges, Point, Rect, Size};
 use crate::impl_styled;
-use crate::input::UiEvent;
+use crate::input::{EventResult, UiEvent};
 use crate::layout::{EventCtx, LayoutCtx, RenderCtx};
 use crate::render::{Renderer, render_box};
 use crate::style::Style;
@@ -249,8 +249,8 @@ impl<State, Msg> Widget<State, Msg> for Chart<State> {
         _rect: Rect,
         _event: UiEvent,
         _ctx: &mut EventCtx<'_>,
-    ) -> Option<Msg> {
-        None
+    ) -> EventResult<Msg> {
+        EventResult::Ignored
     }
 }
 
@@ -355,7 +355,7 @@ impl<State, Msg> Widget<State, Msg> for Sparkline<State> {
         _rect: Rect,
         _event: UiEvent,
         _ctx: &mut EventCtx<'_>,
-    ) -> Option<Msg> {
-        None
+    ) -> EventResult<Msg> {
+        EventResult::Ignored
     }
 }

@@ -111,17 +111,25 @@ fn test_compile_time_image_macro_svg_png_jpg_bmp() {
 fn test_runtime_zero_copy_no_std_bmp_decoder() {
     const BMP_BYTES: &[u8] = include_bytes!("assets/sample.bmp");
     let bmp = easy_ui_image::decode_bmp(BMP_BYTES);
-    assert!(bmp.is_some());
-    if let Some(img) = bmp {
+    assert!(bmp.is_ok());
+    if let Ok(img) = bmp {
         assert_eq!(img.width(), 4);
         assert_eq!(img.height(), 4);
         assert_eq!(img.pixel(0, 3), Some(Color::rgb(37, 99, 235)));
         let mut buf = [0u8; 4 * 4 * 2];
         let data = img.decode_rgb565_into(&mut buf);
-        assert!(data.is_some());
+        assert!(data.is_ok());
+        let mut tiny = [0u8; 4];
+        assert!(matches!(
+            img.decode_rgb565_into(&mut tiny),
+            Err(UiError::Buffer(BufferError::InsufficientCapacity))
+        ));
     }
-    // Invalid input safely returns None without panicking
-    assert!(easy_ui_image::decode_bmp(b"NOT_A_BMP").is_none());
+    // Invalid input safely returns Err(AssetError::TruncatedData) without panicking
+    assert_eq!(
+        easy_ui_image::decode_bmp(b"NOT_A_BMP").unwrap_err(),
+        AssetError::TruncatedData
+    );
 }
 
 #[cfg(feature = "runtime")]

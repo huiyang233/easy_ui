@@ -3,7 +3,7 @@
 use core::marker::PhantomData;
 
 use crate::geometry::{Rect, Size};
-use crate::input::UiEvent;
+use crate::input::{EventResult, UiEvent};
 use crate::layout::{EventCtx, LayoutCtx, RenderCtx};
 use crate::nav::transition::{PageTransition, TransitionState};
 use crate::render::Renderer;
@@ -60,7 +60,7 @@ pub trait PageList<State, Msg, R: Copy + PartialEq> {
         rect: Rect,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> (bool, Option<Msg>);
+    ) -> EventResult<Msg>;
 
     /// Dispatches regular events to the active page.
     fn handle_event_active(
@@ -70,7 +70,7 @@ pub trait PageList<State, Msg, R: Copy + PartialEq> {
         rect: Rect,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> Option<Msg>;
+    ) -> EventResult<Msg>;
 
     /// Advances internal animations across all pages.
     fn tick_all(&mut self, dt_ms: u32) -> bool;
@@ -118,8 +118,8 @@ impl<State, Msg, R: Copy + PartialEq> PageList<State, Msg, R> for EmptyPages {
         _rect: Rect,
         _event: UiEvent,
         _ctx: &mut EventCtx<'_>,
-    ) -> (bool, Option<Msg>) {
-        (false, None)
+    ) -> EventResult<Msg> {
+        EventResult::Ignored
     }
 
     fn handle_event_active(
@@ -129,8 +129,8 @@ impl<State, Msg, R: Copy + PartialEq> PageList<State, Msg, R> for EmptyPages {
         _rect: Rect,
         _event: UiEvent,
         _ctx: &mut EventCtx<'_>,
-    ) -> Option<Msg> {
-        None
+    ) -> EventResult<Msg> {
+        EventResult::Ignored
     }
 
     fn tick_all(&mut self, _dt_ms: u32) -> bool {
@@ -201,7 +201,7 @@ where
         rect: Rect,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> (bool, Option<Msg>) {
+    ) -> EventResult<Msg> {
         if self.route == route {
             self.page.handle_overlay_event(state, rect, event, ctx)
         } else {
@@ -217,7 +217,7 @@ where
         rect: Rect,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> Option<Msg> {
+    ) -> EventResult<Msg> {
         if self.route == route {
             self.page.handle_event(state, rect, event, ctx)
         } else {
@@ -432,7 +432,7 @@ where
         rect: Rect,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> (bool, Option<Msg>) {
+    ) -> EventResult<Msg> {
         let (route, _) = (self.route_fn)(state);
         self.pages
             .handle_overlay_active(route, state, rect, event, ctx)
@@ -444,7 +444,7 @@ where
         rect: Rect,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> Option<Msg> {
+    ) -> EventResult<Msg> {
         let (route, _) = (self.route_fn)(state);
         self.pages
             .handle_event_active(route, state, rect, event, ctx)

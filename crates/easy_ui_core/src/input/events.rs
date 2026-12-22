@@ -167,3 +167,58 @@ pub enum UiEvent {
     /// Pointer / touch gesture event.
     Pointer(PointerEvent),
 }
+
+/// Result returned by [`Widget::handle_event`](crate::widget::Widget::handle_event) and
+/// [`Widget::handle_overlay_event`](crate::widget::Widget::handle_overlay_event).
+///
+/// Makes event propagation explicit in the type system, replacing `Option<Msg>` + manual `ctx.consume()`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EventResult<Msg> {
+    /// Event was not handled by this widget; parent/sibling containers may still process it.
+    #[default]
+    Ignored,
+    /// Event was consumed internally (e.g., scrolling, dragging, edit-mode toggle) without emitting a message.
+    Consumed,
+    /// Event was consumed and produced a strongly-typed application message.
+    Emit(Msg),
+}
+
+impl<Msg> EventResult<Msg> {
+    /// Returns `true` if this event was consumed (either `Consumed` or `Emit`).
+    #[inline]
+    #[must_use]
+    pub const fn is_handled(&self) -> bool {
+        !matches!(self, Self::Ignored)
+    }
+
+    /// Extracts the emitted message, if any.
+    #[inline]
+    #[must_use]
+    pub fn into_msg(self) -> Option<Msg> {
+        match self {
+            Self::Emit(msg) => Some(msg),
+            Self::Ignored | Self::Consumed => None,
+        }
+    }
+
+    /// Converts an `Option<Msg>` into `Emit(msg)` when `Some`, or `Consumed` when `None`.
+    #[inline]
+    #[must_use]
+    pub fn consumed_or_emit(msg: Option<Msg>) -> Self {
+        match msg {
+            Some(m) => Self::Emit(m),
+            None => Self::Consumed,
+        }
+    }
+
+    /// Maps the inner message type while preserving `Ignored` / `Consumed`.
+    #[inline]
+    #[must_use]
+    pub fn map<U>(self, f: impl FnOnce(Msg) -> U) -> EventResult<U> {
+        match self {
+            Self::Ignored => EventResult::Ignored,
+            Self::Consumed => EventResult::Consumed,
+            Self::Emit(m) => EventResult::Emit(f(m)),
+        }
+    }
+}

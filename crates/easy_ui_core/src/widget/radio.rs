@@ -2,7 +2,7 @@
 
 use crate::geometry::{Point, Rect, Size};
 use crate::impl_styled;
-use crate::input::{NavEvent, PointerEvent, UiEvent};
+use crate::input::{EventResult, NavEvent, PointerEvent, UiEvent};
 use crate::layout::{EventCtx, LayoutCtx, RenderCtx};
 use crate::render::Renderer;
 use crate::style::Style;
@@ -130,10 +130,10 @@ impl<State, Val: Copy + PartialEq, Msg> Widget<State, Msg> for Radio<'_, State, 
         rect: Rect,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> Option<Msg> {
+    ) -> EventResult<Msg> {
         let inherited = ctx.inherited.inherit(&self.style);
         if inherited.disabled {
-            return None;
+            return EventResult::Ignored;
         }
         let (slot, is_focused) = ctx.next_focus_slot();
 
@@ -143,7 +143,7 @@ impl<State, Val: Copy + PartialEq, Msg> Widget<State, Msg> for Radio<'_, State, 
                     f(state, self.value);
                     ctx.changed = true;
                 }
-                self.on_select.map(|f| f(self.value))
+                EventResult::consumed_or_emit(self.on_select.map(|f| f(self.value)))
             }
             UiEvent::Pointer(PointerEvent::Click(pos)) if rect.contains(pos) => {
                 ctx.focus.set_current(slot);
@@ -151,9 +151,9 @@ impl<State, Val: Copy + PartialEq, Msg> Widget<State, Msg> for Radio<'_, State, 
                     f(state, self.value);
                 }
                 ctx.changed = true;
-                self.on_select.map(|f| f(self.value))
+                EventResult::consumed_or_emit(self.on_select.map(|f| f(self.value)))
             }
-            _ => None,
+            _ => EventResult::Ignored,
         }
     }
 }

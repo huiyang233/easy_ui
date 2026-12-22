@@ -1,6 +1,7 @@
 //! Pure `#![no_std]`, zero-heap-allocation, zero-copy runtime BMP parser (supports uncompressed 24-bit BGR and 32-bit BGRA BMPs).
 
 use easy_ui_core::color::Color;
+use easy_ui_core::error::{AssetError, BufferError, UiError};
 use easy_ui_core::widget::ImageData;
 
 /// Zero-copy BMP image view (borrows raw byte slice directly, zero heap allocation).
@@ -54,25 +55,27 @@ impl<'a> BmpImage<'a> {
     }
 
     /// Decodes BMP pixels into a caller-provided RGB565 buffer with zero heap allocation (buffer length must be `>= width * height * 2`).
-    pub fn decode_rgb565_into<'b>(&self, dst: &'b mut [u8]) -> Option<ImageData<'b>> {
+    pub fn decode_rgb565_into<'b>(&self, dst: &'b mut [u8]) -> Result<ImageData<'b>, UiError> {
         let needed = usize::from(self.width)
-            .checked_mul(usize::from(self.height))?
-            .checked_mul(2)?;
+            .checked_mul(usize::from(self.height))
+            .and_then(|v| v.checked_mul(2))
+            .ok_or(AssetError::DimensionsTooLarge)?;
         if dst.len() < needed {
-            return None;
+            return Err(BufferError::InsufficientCapacity.into());
         }
         let mut out_idx = 0usize;
         for y in 0..self.height {
             for x in 0..self.width {
-                let c = self.pixel(x, y)?;
+                let c = self.pixel(x, y).ok_or(AssetError::TruncatedData)?;
                 let be = c.to_rgb565().0.to_be_bytes();
-                let slot = dst.get_mut(out_idx..out_idx.checked_add(2)?)?;
+                let end = out_idx.checked_add(2).ok_or(BufferError::InsufficientCapacity)?;
+                let slot = dst.get_mut(out_idx..end).ok_or(BufferError::InsufficientCapacity)?;
                 slot.copy_from_slice(&be);
-                out_idx = out_idx.checked_add(2)?;
+                out_idx = end;
             }
         }
-        let slice = dst.get(..needed)?;
-        Some(ImageData::from_rgb565(self.width, self.height, slice))
+        let slice = dst.get(..needed).ok_or(BufferError::InsufficientCapacity)?;
+        Ok(ImageData::from_rgb565(self.width, self.height, slice))
     }
 }
 
@@ -94,42 +97,51 @@ fn read_i32_le(bytes: &[u8], off: usize) -> Option<i32> {
     read_u32_le(bytes, off).map(|v| v as i32)
 }
 
-/// Zero-copy parser for uncompressed 24-bit / 32-bit BMP byte streams (safely returns `None` on invalid format or out-of-bounds, never panics).
-#[must_use]
-pub fn decode_bmp(bytes: &[u8]) -> Option<BmpImage<'_>> {
+/// Zero-copy parser for uncompressed 24-bit / 32-bit BMP byte streams (returns an [`AssetError`] on invalid format or truncation, never panics).
+pub fn decode_bmp(bytes: &[u8]) -> Result<BmpImage<'_>, AssetError> {
     if bytes.len() < 54 {
-        return None;
+        return Err(AssetError::TruncatedData);
     }
     if bytes.get(0..2) != Some(b"BM") {
-        return None;
+        return Err(AssetError::InvalidHeader);
     }
-    let data_offset = read_u32_le(bytes, 10)? as usize;
-    let dib_size = read_u32_le(bytes, 14)?;
+    let data_offset = read_u32_le(bytes, 10).ok_or(AssetError::TruncatedData)? as usize;
+    let dib_size = read_u32_le(bytes, 14).ok_or(AssetError::TruncatedData)?;
     if dib_size < 40 {
-        return None;
+        return Err(AssetError::UnsupportedFormat);
     }
-    let raw_w = read_i32_le(bytes, 18)?;
-    let raw_h = read_i32_le(bytes, 22)?;
-    let planes = read_u16_le(bytes, 26)?;
-    let bpp = read_u16_le(bytes, 28)?;
-    let compression = read_u32_le(bytes, 30)?;
+    let raw_w = read_i32_le(bytes, 18).ok_or(AssetError::TruncatedData)?;
+    let raw_h = read_i32_le(bytes, 22).ok_or(AssetError::TruncatedData)?;
+    let planes = read_u16_le(bytes, 26).ok_or(AssetError::TruncatedData)?;
+    let bpp = read_u16_le(bytes, 28).ok_or(AssetError::TruncatedData)?;
+    let compression = read_u32_le(bytes, 30).ok_or(AssetError::TruncatedData)?;
 
     if planes != 1 || (bpp != 24 && bpp != 32) || compression != 0 || raw_w <= 0 || raw_h == 0 {
-        return None;
+        return Err(AssetError::UnsupportedFormat);
     }
 
     let top_down = raw_h < 0;
     let abs_h = raw_h.unsigned_abs();
-    let width = u16::try_from(raw_w).ok()?;
-    let height = u16::try_from(abs_h).ok()?;
+    let width = u16::try_from(raw_w).map_err(|_| AssetError::DimensionsTooLarge)?;
+    let height = u16::try_from(abs_h).map_err(|_| AssetError::DimensionsTooLarge)?;
 
     // BMP rows are padded to 4-byte boundaries
-    let row_bits = usize::from(width).checked_mul(usize::from(bpp))?;
-    let row_stride = row_bits.div_ceil(32).checked_mul(4)?;
-    let total_bytes = row_stride.checked_mul(usize::from(height))?;
-    let pixel_data = bytes.get(data_offset..data_offset.checked_add(total_bytes)?)?;
+    let row_bits = usize::from(width)
+        .checked_mul(usize::from(bpp))
+        .ok_or(AssetError::DimensionsTooLarge)?;
+    let row_stride = row_bits
+        .div_ceil(32)
+        .checked_mul(4)
+        .ok_or(AssetError::DimensionsTooLarge)?;
+    let total_bytes = row_stride
+        .checked_mul(usize::from(height))
+        .ok_or(AssetError::DimensionsTooLarge)?;
+    let end = data_offset
+        .checked_add(total_bytes)
+        .ok_or(AssetError::TruncatedData)?;
+    let pixel_data = bytes.get(data_offset..end).ok_or(AssetError::TruncatedData)?;
 
-    Some(BmpImage {
+    Ok(BmpImage {
         width,
         height,
         bpp,

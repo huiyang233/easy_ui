@@ -77,7 +77,7 @@ pub fn decode_album_image(kind: FileKind, raw: &[u8]) -> Result<DecodedImage, &'
 }
 
 fn decode_bmp_fitted(raw: &[u8]) -> Result<DecodedImage, &'static str> {
-    let bmp = decode_bmp(raw).ok_or("Invalid BMP file")?;
+    let bmp = decode_bmp(raw).map_err(|_| "Invalid BMP file")?;
     let src_w = u32::from(bmp.width());
     let src_h = u32::from(bmp.height());
     let (dst_w, dst_h) = fit_dimensions(src_w, src_h, PREVIEW_MAX_W, PREVIEW_MAX_H);

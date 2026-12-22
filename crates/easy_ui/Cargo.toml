@@ -1,0 +1,38 @@
+[package]
+name = "easy_ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Unified facade crate for Easy UI — zero-dependency no_std embedded GUI with feature-gated renderers, images, and fonts"
+
+[features]
+default = []
+# Core optional features
+perf-overlay = ["easy_ui_core/perf-overlay"]
+fast-shapes = ["easy_ui_core/fast-shapes"]
+# Rendering backends
+soft = ["dep:easy_ui_soft"]
+eg = ["dep:easy_ui_eg"]
+stm32-dma2d = ["dep:easy_ui_stm32_dma2d"]
+wgpu = ["dep:easy_ui_wgpu"]
+# Asset & font modules
+image = ["dep:easy_ui_image"]
+image-bmp = ["dep:easy_ui_image", "easy_ui_image/bmp"]
+image-runtime = ["dep:easy_ui_image", "easy_ui_image/runtime"]
+ttf = ["dep:easy_ui_ttf"]
+
+[dependencies]
+easy_ui_core.workspace = true
+easy_ui_soft = { workspace = true, optional = true }
+easy_ui_eg = { workspace = true, optional = true }
+easy_ui_stm32_dma2d = { workspace = true, optional = true }
+easy_ui_wgpu = { workspace = true, optional = true }
+easy_ui_image = { workspace = true, optional = true }
+easy_ui_ttf = { workspace = true, optional = true }
+
+[lints]
+workspace = true

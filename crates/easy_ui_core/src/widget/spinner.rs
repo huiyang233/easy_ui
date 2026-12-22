@@ -3,7 +3,7 @@
 use crate::color::Color;
 use crate::geometry::{Point, Rect, Size};
 use crate::impl_styled;
-use crate::input::UiEvent;
+use crate::input::{EventResult, UiEvent};
 use crate::layout::{EventCtx, LayoutCtx, RenderCtx};
 use crate::render::{Renderer, render_box};
 use crate::style::Style;
@@ -179,8 +179,8 @@ impl<State, Msg> Widget<State, Msg> for Spinner {
         _rect: Rect,
         _event: UiEvent,
         _ctx: &mut EventCtx<'_>,
-    ) -> Option<Msg> {
-        None
+    ) -> EventResult<Msg> {
+        EventResult::Ignored
     }
 
     fn tick(&mut self, dt_ms: u32) -> bool {

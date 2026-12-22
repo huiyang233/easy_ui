@@ -1,7 +1,7 @@
 //! Memory-saving `LazyRouter` + `define_pages!` macro (keeps only the active page in RAM: memory = `max(page)`, zero heap allocation).
 
 use crate::geometry::{Rect, Size};
-use crate::input::UiEvent;
+use crate::input::{EventResult, UiEvent};
 use crate::layout::{EventCtx, LayoutCtx, RenderCtx};
 use crate::nav::transition::{PageTransition, TransitionState};
 use crate::render::Renderer;
@@ -67,7 +67,7 @@ macro_rules! define_pages {
                 rect: $crate::geometry::Rect,
                 event: $crate::input::UiEvent,
                 ctx: &mut $crate::layout::EventCtx<'_>,
-            ) -> Option<$msg> {
+            ) -> $crate::input::EventResult<$msg> {
                 match self {
                     $(Self::$variant(p) => p.handle_event(state, rect, event, ctx),)+
                 }
@@ -96,7 +96,7 @@ macro_rules! define_pages {
                 rect: $crate::geometry::Rect,
                 event: $crate::input::UiEvent,
                 ctx: &mut $crate::layout::EventCtx<'_>,
-            ) -> (bool, Option<$msg>) {
+            ) -> $crate::input::EventResult<$msg> {
                 match self {
                     $(Self::$variant(p) => p.handle_overlay_event(state, rect, event, ctx),)+
                 }
@@ -324,11 +324,11 @@ where
         rect: Rect,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> Option<Msg> {
+    ) -> EventResult<Msg> {
         let (route, depth) = (self.route_fn)(state);
         let focus_base = ctx.focus_cursor;
         let page = self.sync_and_ensure_page(state, route, depth, focus_base, ctx.focus);
-        let msg = page.handle_event(state, rect, event, ctx);
+        let res = page.handle_event(state, rect, event, ctx);
 
         // If the callback immediately modified the nav stack (push/pop), rebuild the target page and sync focus right away
         let (after_route, after_depth) = (self.route_fn)(state);
@@ -336,7 +336,7 @@ where
             let _ = self.sync_and_ensure_page(state, after_route, after_depth, focus_base, ctx.focus);
             ctx.changed = true;
         }
-        msg
+        res
     }
 
     fn tick(&mut self, dt_ms: u32) -> bool {
@@ -362,7 +362,7 @@ where
         rect: Rect,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> (bool, Option<Msg>) {
+    ) -> EventResult<Msg> {
         let (route, _) = (self.route_fn)(state);
         let page = self.ensure_page(route);
         page.handle_overlay_event(state, rect, event, ctx)

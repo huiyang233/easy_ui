@@ -54,20 +54,25 @@ pub struct EufFont<'a> {
     ascii_end_idx: usize,
 }
 
+use crate::error::AssetError;
+
 impl<'a> EufFont<'a> {
-    /// Parses and validates a `.euf` byte slice; returns `None` on invalid format (never panics).
-    #[must_use]
-    pub fn parse(bytes: &'a [u8]) -> Option<Self> {
-        let header = bytes.get(..EUF_HEADER_SIZE)?;
-        if header.get(..4)? != EUF_MAGIC {
-            return None;
+    /// Parses and validates a `.euf` byte slice; returns an [`AssetError`] on invalid format (never panics).
+    pub fn parse(bytes: &'a [u8]) -> Result<Self, AssetError> {
+        let header = bytes.get(..EUF_HEADER_SIZE).ok_or(AssetError::TruncatedData)?;
+        if header.get(..4).ok_or(AssetError::TruncatedData)? != EUF_MAGIC {
+            return Err(AssetError::InvalidHeader);
         }
-        let line_height = read_u16_le(header, 4)?;
-        let glyph_count = read_u32_le(header, 6)? as usize;
-        let index_bytes = glyph_count.checked_mul(EUF_ENTRY_SIZE)?;
-        let data_pool_start = EUF_HEADER_SIZE.checked_add(index_bytes)?;
+        let line_height = read_u16_le(header, 4).ok_or(AssetError::TruncatedData)?;
+        let glyph_count = read_u32_le(header, 6).ok_or(AssetError::TruncatedData)? as usize;
+        let index_bytes = glyph_count
+            .checked_mul(EUF_ENTRY_SIZE)
+            .ok_or(AssetError::InvalidHeader)?;
+        let data_pool_start = EUF_HEADER_SIZE
+            .checked_add(index_bytes)
+            .ok_or(AssetError::InvalidHeader)?;
         if data_pool_start > bytes.len() {
-            return None;
+            return Err(AssetError::TruncatedData);
         }
 
         // Build O(1) direct index for printable ASCII (entries are sorted ascending by codepoint)
@@ -91,7 +96,7 @@ impl<'a> EufFont<'a> {
             ascii_end_idx = idx.saturating_add(1);
         }
 
-        Some(Self {
+        Ok(Self {
             bytes,
             line_height,
             glyph_count,

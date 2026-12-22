@@ -4,7 +4,7 @@ use core::marker::PhantomData;
 
 use crate::geometry::{Point, Rect, Size};
 use crate::impl_styled;
-use crate::input::{PointerEvent, UiEvent};
+use crate::input::{EventResult, PointerEvent, UiEvent};
 use crate::layout::{EditNavAction, EventCtx, LayoutCtx, RenderCtx};
 use crate::render::{Renderer, render_box};
 use crate::style::{FontId, Style, Styled};
@@ -209,24 +209,24 @@ impl<State, Msg> Widget<State, Msg> for Tabs<'_, State, Msg> {
         rect: Rect,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> Option<Msg> {
+    ) -> EventResult<Msg> {
         let inherited = ctx.inherited.inherit(&self.style);
         if inherited.disabled || self.labels.is_empty() {
-            return None;
+            return EventResult::Ignored;
         }
         let (slot, is_focused) = ctx.next_focus_slot();
         let count = self.labels.len();
 
-        let select_tab = |state: &mut State, idx: usize, ctx: &mut EventCtx<'_>| -> Option<Msg> {
+        let select_tab = |state: &mut State, idx: usize, ctx: &mut EventCtx<'_>| -> EventResult<Msg> {
             if let Some(f) = self.on_change_state {
                 f(state, idx);
             }
             ctx.changed = true;
-            self.on_change.map(|f| f(idx))
+            EventResult::consumed_or_emit(self.on_change.map(|f| f(idx)))
         };
 
         match ctx.handle_edit_nav(is_focused, event) {
-            EditNavAction::Handled => return None,
+            EditNavAction::Handled => return EventResult::Consumed,
             EditNavAction::Adjust(delta) => {
                 let cur = (self.active_fn)(state).min(count.saturating_sub(1));
                 let next = (cur as i32 + i32::from(delta)).rem_euclid(count as i32) as usize;
@@ -243,10 +243,9 @@ impl<State, Msg> Widget<State, Msg> for Tabs<'_, State, Msg> {
             let tab_w = (content.size.width / count as u32).max(1);
             let idx = (rel_x / tab_w).min(count.saturating_sub(1) as u32) as usize;
             ctx.focus.set_current(slot);
-            ctx.consume();
             return select_tab(state, idx, ctx);
         }
-        None
+        EventResult::Ignored
     }
 }
 
@@ -286,7 +285,7 @@ pub trait TabList<State, Msg> {
         rect: Rect,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> Option<Msg>;
+    ) -> EventResult<Msg>;
     /// Advances animations on the content widget at `index`.
     fn tick_at(&mut self, index: usize, dt_ms: u32) -> bool;
     /// Renders overlays of the content widget at `index`.
@@ -305,7 +304,7 @@ pub trait TabList<State, Msg> {
         rect: Rect,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> (bool, Option<Msg>);
+    ) -> EventResult<Msg>;
 }
 
 impl<State, Msg> TabList<State, Msg> for EmptyTabs {
@@ -348,8 +347,8 @@ impl<State, Msg> TabList<State, Msg> for EmptyTabs {
         _rect: Rect,
         _event: UiEvent,
         _ctx: &mut EventCtx<'_>,
-    ) -> Option<Msg> {
-        None
+    ) -> EventResult<Msg> {
+        EventResult::Ignored
     }
 
     fn tick_at(&mut self, _index: usize, _dt_ms: u32) -> bool {
@@ -373,8 +372,8 @@ impl<State, Msg> TabList<State, Msg> for EmptyTabs {
         _rect: Rect,
         _event: UiEvent,
         _ctx: &mut EventCtx<'_>,
-    ) -> (bool, Option<Msg>) {
-        (false, None)
+    ) -> EventResult<Msg> {
+        EventResult::Ignored
     }
 }
 
@@ -436,7 +435,7 @@ where
         rect: Rect,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> Option<Msg> {
+    ) -> EventResult<Msg> {
         let head_len = self.head.count();
         if index == head_len {
             self.widget.handle_event(state, rect, event, ctx)
@@ -476,7 +475,7 @@ where
         rect: Rect,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> (bool, Option<Msg>) {
+    ) -> EventResult<Msg> {
         let head_len = self.head.count();
         if index == head_len {
             self.widget.handle_overlay_event(state, rect, event, ctx)
@@ -693,26 +692,26 @@ where
         rect: Rect,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> Option<Msg> {
+    ) -> EventResult<Msg> {
         let count = self.pages.count();
         let inherited = ctx.inherited.inherit(&self.style);
         if inherited.disabled || count == 0 {
-            return None;
+            return EventResult::Ignored;
         }
         let bar_font = inherited.inherit(&self.bar_style).font;
         let (bar_rect, content_rect) = self.split_rects(rect, bar_font, ctx.fonts);
         let (bar_slot, bar_focused) = ctx.next_focus_slot();
 
-        let select_tab = |state: &mut State, idx: usize, ctx: &mut EventCtx<'_>| -> Option<Msg> {
+        let select_tab = |state: &mut State, idx: usize, ctx: &mut EventCtx<'_>| -> EventResult<Msg> {
             if let Some(f) = self.on_change_state {
                 f(state, idx);
             }
             ctx.changed = true;
-            self.on_change.map(|f| f(idx))
+            EventResult::consumed_or_emit(self.on_change.map(|f| f(idx)))
         };
 
         match ctx.handle_edit_nav(bar_focused, event) {
-            EditNavAction::Handled => return None,
+            EditNavAction::Handled => return EventResult::Consumed,
             EditNavAction::Adjust(delta) => {
                 let cur = (self.active_fn)(state).min(count.saturating_sub(1));
                 let next = (cur as i32 + i32::from(delta)).rem_euclid(count as i32) as usize;
@@ -729,7 +728,6 @@ where
             let tab_w = (inner.size.width / count as u32).max(1);
             let idx = (rel_x / tab_w).min(count.saturating_sub(1) as u32) as usize;
             ctx.focus.set_current(bar_slot);
-            ctx.consume();
             return select_tab(state, idx, ctx);
         }
 
@@ -737,13 +735,13 @@ where
         if !content_rect.is_empty() {
             let saved = ctx.inherited;
             ctx.inherited = inherited;
-            let msg = self
+            let res = self
                 .pages
                 .handle_event_at(active, state, content_rect, event, ctx);
             ctx.inherited = saved;
-            return msg;
+            return res;
         }
-        None
+        EventResult::Ignored
     }
 
     fn tick(&mut self, dt_ms: u32) -> bool {
@@ -780,10 +778,10 @@ where
         rect: Rect,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> (bool, Option<Msg>) {
+    ) -> EventResult<Msg> {
         let count = self.pages.count();
         if count == 0 {
-            return (false, None);
+            return EventResult::Ignored;
         }
         let inherited = ctx.inherited.inherit(&self.style);
         let bar_font = inherited.inherit(&self.bar_style).font;

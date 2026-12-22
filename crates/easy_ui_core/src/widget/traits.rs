@@ -1,7 +1,7 @@
 //! Core `Widget` trait definition (unified interface for all built-in and custom widgets, without color generics).
 
 use crate::geometry::{Rect, Size};
-use crate::input::UiEvent;
+use crate::input::{EventResult, UiEvent};
 use crate::layout::{EventCtx, LayoutCtx, RenderCtx};
 use crate::render::Renderer;
 use crate::style::Style;
@@ -40,26 +40,26 @@ pub trait Widget<State, Msg> {
         Ok(())
     }
 
-    /// Priority overlay event interception; returns `(consumed, optional_msg)`.
+    /// Priority overlay event interception; returns [`EventResult::Ignored`] when unconsumed.
     fn handle_overlay_event(
         &mut self,
         _state: &mut State,
         _rect: Rect,
         _event: UiEvent,
         _ctx: &mut EventCtx<'_>,
-    ) -> (bool, Option<Msg>) {
-        (false, None)
+    ) -> EventResult<Msg> {
+        EventResult::Ignored
     }
 
-    /// Handle an input event, mutating `&mut State` directly or returning `Some(Msg)` for external handling.
+    /// Handle an input event, mutating `&mut State` directly and returning [`EventResult`].
     fn handle_event(
         &mut self,
         _state: &mut State,
         _rect: Rect,
         _event: UiEvent,
         _ctx: &mut EventCtx<'_>,
-    ) -> Option<Msg> {
-        None
+    ) -> EventResult<Msg> {
+        EventResult::Ignored
     }
 
     /// Advance internal widget animations; returns `true` if visual state changed.

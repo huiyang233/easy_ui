@@ -3,7 +3,7 @@
 use crate::color::Color;
 use crate::geometry::{Point, Rect, Size};
 use crate::impl_styled;
-use crate::input::{NavEvent, PointerEvent, UiEvent};
+use crate::input::{EventResult, NavEvent, PointerEvent, UiEvent};
 use crate::layout::{EventCtx, LayoutCtx, RenderCtx};
 use crate::render::Renderer;
 use crate::style::{FontId, Style};
@@ -267,7 +267,7 @@ where
         rect: Rect,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> Option<Msg> {
+    ) -> EventResult<Msg> {
         if !(self.visible_fn)(state) {
             return self.content.handle_event(state, rect, event, ctx);
         }
@@ -277,28 +277,28 @@ where
         let (confirm_slot, confirm_focused) = ctx.next_focus_slot();
 
         match event {
-            UiEvent::Nav(NavEvent::Back) => self.on_cancel,
+            UiEvent::Nav(NavEvent::Back) => EventResult::consumed_or_emit(self.on_cancel),
             UiEvent::Nav(NavEvent::Confirm) => {
                 if confirm_focused {
-                    self.on_confirm
+                    EventResult::consumed_or_emit(self.on_confirm)
                 } else if cancel_focused {
-                    self.on_cancel
+                    EventResult::consumed_or_emit(self.on_cancel)
                 } else {
-                    None
+                    EventResult::Consumed
                 }
             }
             UiEvent::Pointer(PointerEvent::Click(pos)) => {
                 if confirm_rect.contains(pos) {
                     ctx.focus.set_current(confirm_slot);
-                    self.on_confirm
+                    EventResult::consumed_or_emit(self.on_confirm)
                 } else if cancel_rect.contains(pos) || !dialog_rect.contains(pos) {
                     ctx.focus.set_current(cancel_slot);
-                    self.on_cancel
+                    EventResult::consumed_or_emit(self.on_cancel)
                 } else {
-                    None
+                    EventResult::Consumed
                 }
             }
-            _ => None,
+            _ => EventResult::Consumed,
         }
     }
 
@@ -324,9 +324,9 @@ where
         rect: Rect,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> (bool, Option<Msg>) {
+    ) -> EventResult<Msg> {
         if (self.visible_fn)(state) {
-            (false, None)
+            EventResult::Ignored
         } else {
             self.content.handle_overlay_event(state, rect, event, ctx)
         }

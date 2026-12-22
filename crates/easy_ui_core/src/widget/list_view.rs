@@ -4,7 +4,7 @@ use core::marker::PhantomData;
 
 use crate::geometry::{Edges, Point, Px, Rect, Size};
 use crate::impl_styled;
-use crate::input::{NavEvent, PointerEvent, UiEvent};
+use crate::input::{EventResult, NavEvent, PointerEvent, UiEvent};
 use crate::layout::{EventCtx, LayoutCtx, RenderCtx, ScrollState};
 use crate::render::{Renderer, render_box};
 use crate::style::{Axis, Overflow, Style};
@@ -230,7 +230,7 @@ impl<State, Item, Msg> Widget<State, Msg> for ListView<State, Item, Msg> {
         rect: Rect,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> Option<Msg> {
+    ) -> EventResult<Msg> {
         let len = (self.data_fn)(state).len();
         let content = rect.inset(self.style.padding);
         let total_h = self.total_content_height(len);
@@ -241,7 +241,7 @@ impl<State, Item, Msg> Widget<State, Msg> for ListView<State, Item, Msg> {
         ctx.focus_cursor = ctx.focus_cursor.saturating_add(len);
 
         if len == 0 {
-            return None;
+            return EventResult::Ignored;
         }
 
         match event {
@@ -254,34 +254,34 @@ impl<State, Item, Msg> Widget<State, Msg> for ListView<State, Item, Msg> {
                         f(state, idx);
                         ctx.changed = true;
                     }
-                    return self.on_select.map(|f| f(idx));
+                    return EventResult::consumed_or_emit(self.on_select.map(|f| f(idx)));
                 }
-                None
+                EventResult::Ignored
             }
             UiEvent::Pointer(PointerEvent::Scroll(delta)) => {
                 if self.scroll.scroll_by(delta) {
                     ctx.changed = true;
-                    ctx.consume();
+                    return EventResult::Consumed;
                 }
-                None
+                EventResult::Ignored
             }
             UiEvent::Pointer(PointerEvent::DragStart { start, .. }) => {
                 if self.scroll.max_scroll() > 0 && content.contains(start) {
                     self.scroll.begin_drag();
-                    ctx.consume();
+                    return EventResult::Consumed;
                 }
-                None
+                EventResult::Ignored
             }
             UiEvent::Pointer(PointerEvent::DragMove { delta, .. }) => {
                 if self.scroll.drag_by(delta.y) {
                     ctx.changed = true;
-                    ctx.consume();
+                    return EventResult::Consumed;
                 }
-                None
+                EventResult::Ignored
             }
             UiEvent::Pointer(PointerEvent::DragEnd { .. } | PointerEvent::Cancel) => {
                 self.scroll.end_drag();
-                None
+                EventResult::Ignored
             }
             UiEvent::Pointer(PointerEvent::Click(pos)) => {
                 if content.contains(pos) {
@@ -298,13 +298,13 @@ impl<State, Item, Msg> Widget<State, Msg> for ListView<State, Item, Msg> {
                             if let Some(f) = self.on_select_state {
                                 f(state, idx);
                             }
-                            return self.on_select.map(|f| f(idx));
+                            return EventResult::consumed_or_emit(self.on_select.map(|f| f(idx)));
                         }
                     }
                 }
-                None
+                EventResult::Ignored
             }
-            _ => None,
+            _ => EventResult::Ignored,
         }
     }
 
@@ -525,7 +525,7 @@ where
         rect: Rect,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> Option<Msg> {
+    ) -> EventResult<Msg> {
         let len = (self.data_fn)(state).len();
         let content = rect.inset(self.style.padding);
         let total_h = self.total_content_height(len);
@@ -536,7 +536,7 @@ where
         ctx.focus_cursor = ctx.focus_cursor.saturating_add(len);
 
         if len == 0 {
-            return None;
+            return EventResult::Ignored;
         }
 
         match event {
@@ -549,34 +549,34 @@ where
                         f(state, idx);
                         ctx.changed = true;
                     }
-                    return self.on_select.map(|f| f(idx));
+                    return EventResult::consumed_or_emit(self.on_select.map(|f| f(idx)));
                 }
-                None
+                EventResult::Ignored
             }
             UiEvent::Pointer(PointerEvent::Scroll(delta)) => {
                 if self.scroll.scroll_by(delta) {
                     ctx.changed = true;
-                    ctx.consume();
+                    return EventResult::Consumed;
                 }
-                None
+                EventResult::Ignored
             }
             UiEvent::Pointer(PointerEvent::DragStart { start, .. }) => {
                 if self.scroll.max_scroll() > 0 && content.contains(start) {
                     self.scroll.begin_drag();
-                    ctx.consume();
+                    return EventResult::Consumed;
                 }
-                None
+                EventResult::Ignored
             }
             UiEvent::Pointer(PointerEvent::DragMove { delta, .. }) => {
                 if self.scroll.drag_by(delta.y) {
                     ctx.changed = true;
-                    ctx.consume();
+                    return EventResult::Consumed;
                 }
-                None
+                EventResult::Ignored
             }
             UiEvent::Pointer(PointerEvent::DragEnd { .. } | PointerEvent::Cancel) => {
                 self.scroll.end_drag();
-                None
+                EventResult::Ignored
             }
             UiEvent::Pointer(PointerEvent::Click(pos)) => {
                 if content.contains(pos) {
@@ -593,13 +593,13 @@ where
                             if let Some(f) = self.on_select_state {
                                 f(state, idx);
                             }
-                            return self.on_select.map(|f| f(idx));
+                            return EventResult::consumed_or_emit(self.on_select.map(|f| f(idx)));
                         }
                     }
                 }
-                None
+                EventResult::Ignored
             }
-            _ => None,
+            _ => EventResult::Ignored,
         }
     }
 

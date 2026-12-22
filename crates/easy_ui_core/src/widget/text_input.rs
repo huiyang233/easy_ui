@@ -1,7 +1,7 @@
 //! Zero-allocation fixed-capacity `TextBuf<N>` buffer and `TextInput` widget (with integrated floating virtual keyboard).
 
 use crate::geometry::{Edges, Point, Rect, Size};
-use crate::input::{NavEvent, PointerEvent, UiEvent};
+use crate::input::{EventResult, NavEvent, PointerEvent, UiEvent};
 use crate::layout::{EventCtx, LayoutCtx, RenderCtx};
 use crate::render::{Renderer, render_box};
 use crate::style::{Border, Style, Styled};
@@ -370,9 +370,9 @@ impl<State, Msg: Copy, const N: usize> Widget<State, Msg> for TextInput<'_, Stat
         root_rect: Rect,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> (bool, Option<Msg>) {
+    ) -> EventResult<Msg> {
         if !self.active {
-            return (false, None);
+            return EventResult::Ignored;
         }
 
         match event {
@@ -380,35 +380,37 @@ impl<State, Msg: Copy, const N: usize> Widget<State, Msg> for TextInput<'_, Stat
             UiEvent::Nav(NavEvent::Adjust(delta)) => {
                 self.keyboard.move_selection(delta);
                 ctx.changed = true;
-                (true, None)
+                EventResult::Consumed
             }
             UiEvent::Nav(NavEvent::Confirm) => {
                 if let Some(action) = self.keyboard.selected_action() {
                     let msg = self.apply_key_action(state, action, ctx);
-                    return (true, msg);
+                    return EventResult::consumed_or_emit(msg);
                 }
-                (true, None)
+                EventResult::Consumed
             }
             UiEvent::Nav(NavEvent::Back) => {
                 self.active = false;
                 ctx.focus.exit_edit();
                 ctx.changed = true;
-                (true, None)
+                EventResult::Consumed
             }
             // Touch: tap virtual keyboard keys to input; tap outside the keyboard to dismiss it
             UiEvent::Pointer(PointerEvent::Click(pos)) => {
                 if let Some((idx, action)) = self.keyboard.hit_test(root_rect.size, pos) {
                     self.keyboard.selected_idx = idx;
                     let msg = self.apply_key_action(state, action, ctx);
-                    return (true, msg);
+                    return EventResult::consumed_or_emit(msg);
                 }
                 self.active = false;
                 ctx.focus.exit_edit();
                 ctx.changed = true;
-                (true, None)
+                EventResult::Consumed
             }
-            UiEvent::Pointer(PointerEvent::PressDown(_) | PointerEvent::PressUp(_)) => (true, None),
-            _ => (false, None),
+            UiEvent::Pointer(PointerEvent::PressDown(_) | PointerEvent::PressUp(_)) => {
+                EventResult::Consumed
+            }
+            _ => EventResult::Ignored,
         }
     }
 
@@ -418,15 +420,15 @@ impl<State, Msg: Copy, const N: usize> Widget<State, Msg> for TextInput<'_, Stat
         rect: Rect,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> Option<Msg> {
+    ) -> EventResult<Msg> {
         let inherited = ctx.inherited.inherit(&self.style);
         if inherited.disabled {
-            return None;
+            return EventResult::Ignored;
         }
         let (slot, is_focused) = ctx.next_focus_slot();
 
         if self.active {
-            return None;
+            return EventResult::Ignored;
         }
 
         match event {
@@ -436,7 +438,7 @@ impl<State, Msg: Copy, const N: usize> Widget<State, Msg> for TextInput<'_, Stat
                 self.cursor_visible = true;
                 ctx.focus.enter_edit();
                 ctx.changed = true;
-                None
+                EventResult::Consumed
             }
             UiEvent::Pointer(PointerEvent::Click(pos)) if rect.contains(pos) => {
                 self.active = true;
@@ -445,9 +447,9 @@ impl<State, Msg: Copy, const N: usize> Widget<State, Msg> for TextInput<'_, Stat
                 ctx.focus.set_current(slot);
                 ctx.focus.enter_edit();
                 ctx.changed = true;
-                None
+                EventResult::Consumed
             }
-            _ => None,
+            _ => EventResult::Ignored,
         }
     }
 

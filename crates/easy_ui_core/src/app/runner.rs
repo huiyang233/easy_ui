@@ -267,12 +267,12 @@ impl<Root, F: FontProvider> App<Root, F> {
                 focus: &mut self.focus,
                 focus_cursor: 0,
                 changed: false,
-                handled: false,
             };
-            let (consumed, msg) =
-                self.root
-                    .handle_overlay_event(state, root_rect, effective_event, &mut overlay_ctx);
-            if consumed {
+            let res = self
+                .root
+                .handle_overlay_event(state, root_rect, effective_event, &mut overlay_ctx);
+            if res.is_handled() {
+                let msg = res.into_msg();
                 if overlay_ctx.changed || msg.is_some() {
                     self.dirty_region.mark_full();
                 }
@@ -313,11 +313,11 @@ impl<Root, F: FontProvider> App<Root, F> {
             focus: &mut self.focus,
             focus_cursor: 0,
             changed: false,
-            handled: false,
         };
         let msg = self
             .root
-            .handle_event(state, root_rect, effective_event, &mut ctx);
+            .handle_event(state, root_rect, effective_event, &mut ctx)
+            .into_msg();
         if ctx.changed || msg.is_some() {
             self.dirty_region.mark_full();
         }

@@ -5,7 +5,7 @@ use core::marker::PhantomData;
 use crate::color::Color;
 use crate::geometry::{Point, Rect, Size};
 use crate::impl_styled;
-use crate::input::{PointerEvent, UiEvent};
+use crate::input::{EventResult, PointerEvent, UiEvent};
 use crate::layout::{EventCtx, LayoutCtx, RenderCtx};
 use crate::render::{FontProvider, Renderer, draw_text_with, measure_text_with, render_box};
 use crate::style::{FontId, Style};
@@ -247,11 +247,13 @@ where
         _state: &mut State,
         rect: Rect,
         event: UiEvent,
-        ctx: &mut EventCtx<'_>,
-    ) -> Option<Msg> {
-        let handler = self.on_pointer?;
+        _ctx: &mut EventCtx<'_>,
+    ) -> EventResult<Msg> {
+        let Some(handler) = self.on_pointer else {
+            return EventResult::Ignored;
+        };
         let UiEvent::Pointer(pe) = event else {
-            return None;
+            return EventResult::Ignored;
         };
         let content = rect.inset(self.style.padding);
         let to_local = |p: Point| {
@@ -261,52 +263,61 @@ where
             )
         };
 
-        let local_event = match pe {
+        let (local_event, consume) = match pe {
             PointerEvent::PressDown(p) if content.contains(p) => {
-                ctx.consume();
-                PointerEvent::PressDown(to_local(p))
+                (PointerEvent::PressDown(to_local(p)), true)
             }
-            PointerEvent::PressUp(p) if content.contains(p) => PointerEvent::PressUp(to_local(p)),
-            PointerEvent::Click(p) if content.contains(p) => PointerEvent::Click(to_local(p)),
-            PointerEvent::LongPress(p) if content.contains(p) => PointerEvent::LongPress(to_local(p)),
+            PointerEvent::PressUp(p) if content.contains(p) => {
+                (PointerEvent::PressUp(to_local(p)), false)
+            }
+            PointerEvent::Click(p) if content.contains(p) => {
+                (PointerEvent::Click(to_local(p)), false)
+            }
+            PointerEvent::LongPress(p) if content.contains(p) => {
+                (PointerEvent::LongPress(to_local(p)), false)
+            }
             PointerEvent::LongPressRepeat(p) if content.contains(p) => {
-                PointerEvent::LongPressRepeat(to_local(p))
+                (PointerEvent::LongPressRepeat(to_local(p)), false)
             }
-            PointerEvent::DragStart { start, current } if content.contains(start) => {
-                ctx.consume();
+            PointerEvent::DragStart { start, current } if content.contains(start) => (
                 PointerEvent::DragStart {
                     start: to_local(start),
                     current: to_local(current),
-                }
-            }
+                },
+                true,
+            ),
             PointerEvent::DragMove {
                 start,
                 current,
                 delta,
-            } if content.contains(start) => {
-                ctx.consume();
+            } if content.contains(start) => (
                 PointerEvent::DragMove {
                     start: to_local(start),
                     current: to_local(current),
                     delta,
-                }
-            }
+                },
+                true,
+            ),
             PointerEvent::DragEnd {
                 start,
                 end,
                 total_delta,
-            } if content.contains(start) => {
-                ctx.consume();
+            } if content.contains(start) => (
                 PointerEvent::DragEnd {
                     start: to_local(start),
                     end: to_local(end),
                     total_delta,
-                }
-            }
-            PointerEvent::Cancel => PointerEvent::Cancel,
-            _ => return None,
+                },
+                true,
+            ),
+            PointerEvent::Cancel => (PointerEvent::Cancel, false),
+            _ => return EventResult::Ignored,
         };
 
-        handler(local_event)
+        match handler(local_event) {
+            Some(msg) => EventResult::Emit(msg),
+            None if consume => EventResult::Consumed,
+            None => EventResult::Ignored,
+        }
     }
 }

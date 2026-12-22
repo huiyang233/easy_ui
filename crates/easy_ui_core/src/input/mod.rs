@@ -6,7 +6,8 @@ mod gesture;
 mod mapper;
 
 pub use events::{
-    DefaultKey, KeyState, NavEvent, PointerEvent, RawInput, SwipeDirection, TouchState, UiEvent,
+    DefaultKey, EventResult, KeyState, NavEvent, PointerEvent, RawInput, SwipeDirection,
+    TouchState, UiEvent,
 };
 pub use focus::{FocusManager, FocusRingStyle};
 pub use gesture::{EventBatch, GestureConfig, GestureRecognizer};

@@ -789,7 +789,7 @@ impl Widget<LauncherState, Msg> for ApListWidget {
         _rect: Rect,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> Option<Msg> {
+    ) -> EventResult<Msg> {
         let count = state.wifi_aps.len();
         let base_slot = ctx.focus_cursor;
         ctx.focus_cursor = ctx.focus_cursor.saturating_add(count);
@@ -800,11 +800,10 @@ impl Widget<LauncherState, Msg> for ApListWidget {
                 let idx = cur - base_slot;
                 state.wifi_selected_ap = idx;
                 ctx.changed = true;
-                ctx.consume();
-                return Some(Msg::WifiSelectAp(idx));
+                return EventResult::Emit(Msg::WifiSelectAp(idx));
             }
         }
-        None
+        EventResult::Ignored
     }
 }
 
@@ -1101,7 +1100,7 @@ impl Widget<LauncherState, Msg> for SdFileListWidget {
         _rect: Rect,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> Option<Msg> {
+    ) -> EventResult<Msg> {
         let count = state.sd_files.len();
         let base_slot = ctx.focus_cursor;
         ctx.focus_cursor = ctx.focus_cursor.saturating_add(count);
@@ -1112,11 +1111,10 @@ impl Widget<LauncherState, Msg> for SdFileListWidget {
                 let idx = cur - base_slot;
                 state.sd_selected_file = idx;
                 ctx.changed = true;
-                ctx.consume();
-                return Some(Msg::OpenSdFile(idx));
+                return EventResult::Emit(Msg::OpenSdFile(idx));
             }
         }
-        None
+        EventResult::Ignored
     }
 }
 
@@ -1333,25 +1331,20 @@ impl Widget<LauncherState, Msg> for TextViewerWidget {
         _rect: Rect,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> (bool, Option<Msg>) {
+    ) -> EventResult<Msg> {
         match event {
             UiEvent::Nav(NavEvent::Next) => {
                 state.viewer_text_scroll = state.viewer_text_scroll.saturating_add(4);
                 ctx.changed = true;
-                ctx.consume();
-                (true, None)
+                EventResult::Consumed
             }
             UiEvent::Nav(NavEvent::Prev) => {
                 state.viewer_text_scroll = state.viewer_text_scroll.saturating_sub(4);
                 ctx.changed = true;
-                ctx.consume();
-                (true, None)
+                EventResult::Consumed
             }
-            UiEvent::Nav(NavEvent::Back) => {
-                ctx.consume();
-                (true, Some(Msg::GoBack))
-            }
-            _ => (false, None),
+            UiEvent::Nav(NavEvent::Back) => EventResult::Emit(Msg::GoBack),
+            _ => EventResult::Ignored,
         }
     }
 
@@ -1361,8 +1354,8 @@ impl Widget<LauncherState, Msg> for TextViewerWidget {
         _rect: Rect,
         _event: UiEvent,
         _ctx: &mut EventCtx<'_>,
-    ) -> Option<Msg> {
-        None
+    ) -> EventResult<Msg> {
+        EventResult::Ignored
     }
 }
 

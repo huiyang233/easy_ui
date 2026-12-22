@@ -189,8 +189,8 @@ fn main() -> ! {
 
     // 3. Initialize Easy UI App (load zero-copy `.euf` CJK font from Flash)
     let font = match EufFont::parse(FONT_EUF_BYTES) {
-        Some(euf) => C6Font::Euf(euf),
-        None => C6Font::Fallback(BuiltinFont),
+        Ok(euf) => C6Font::Euf(euf),
+        Err(_) => C6Font::Fallback(BuiltinFont),
     };
     let mut app = App::with_fonts(build_ui(), Theme::dark(), font);
     app.set_perf_overlay(PerfOverlayConfig::only_fps().corner(OverlayCorner::TopRight));

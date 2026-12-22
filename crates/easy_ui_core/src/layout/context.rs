@@ -112,8 +112,6 @@ pub struct EventCtx<'a> {
     pub focus_cursor: usize,
     /// Whether this event mutated internal UI state (e.g., scrolling or focus change).
     pub changed: bool,
-    /// Whether this pointer/drag/wheel event was consumed by a child widget (prevents outer scroll containers from also handling it).
-    pub handled: bool,
 }
 
 /// Result of unified encoder/keyboard edit-mode navigation handling via [`EventCtx::handle_edit_nav`].
@@ -121,7 +119,7 @@ pub struct EventCtx<'a> {
 pub enum EditNavAction {
     /// Event was consumed internally (toggled edit mode on `Confirm` or exited on `Back`).
     Handled,
-    /// Focused widget received a non-zero `NavEvent::Adjust(delta)` (already marked consumed).
+    /// Focused widget received a non-zero `NavEvent::Adjust(delta)`.
     Adjust(i16),
     /// Event was not an applicable focused edit-nav event; continue handling pointer/other events.
     Ignored,
@@ -135,17 +133,11 @@ impl<'a> EventCtx<'a> {
         (slot, slot == self.focus.current())
     }
 
-    /// Marks this event as consumed so parent or sibling containers will not double-handle it.
-    #[inline]
-    pub fn consume(&mut self) {
-        self.handled = true;
-    }
-
     /// Unified handler for focus-gated encoder/keyboard edit controls (`Slider`, `Switch`, `Tabs`, `Carousel`, etc.).
     ///
-    /// - `Confirm` (when `is_focused`): toggles focus edit mode, marks `changed` and `consumed`, returns [`EditNavAction::Handled`].
-    /// - `Back` (when `is_focused && is_editing()`): exits edit mode, marks `changed` and `consumed`, returns [`EditNavAction::Handled`].
-    /// - `Adjust(delta)` (when `is_focused && delta != 0`): marks `consumed`, returns [`EditNavAction::Adjust(delta)`].
+    /// - `Confirm` (when `is_focused`): toggles focus edit mode, marks `changed`, returns [`EditNavAction::Handled`].
+    /// - `Back` (when `is_focused && is_editing()`): exits edit mode, marks `changed`, returns [`EditNavAction::Handled`].
+    /// - `Adjust(delta)` (when `is_focused && delta != 0`): returns [`EditNavAction::Adjust(delta)`].
     /// - Anything else: returns [`EditNavAction::Ignored`].
     pub fn handle_edit_nav(&mut self, is_focused: bool, event: UiEvent) -> EditNavAction {
         if !is_focused {
@@ -159,19 +151,14 @@ impl<'a> EventCtx<'a> {
                     self.focus.enter_edit();
                 }
                 self.changed = true;
-                self.consume();
                 EditNavAction::Handled
             }
             UiEvent::Nav(NavEvent::Back) if self.focus.is_editing() => {
                 self.focus.exit_edit();
                 self.changed = true;
-                self.consume();
                 EditNavAction::Handled
             }
-            UiEvent::Nav(NavEvent::Adjust(delta)) if delta != 0 => {
-                self.consume();
-                EditNavAction::Adjust(delta)
-            }
+            UiEvent::Nav(NavEvent::Adjust(delta)) if delta != 0 => EditNavAction::Adjust(delta),
             _ => EditNavAction::Ignored,
         }
     }

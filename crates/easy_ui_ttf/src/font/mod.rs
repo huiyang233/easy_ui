@@ -3,16 +3,13 @@
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
+use easy_ui_core::error::AssetError;
 use easy_ui_core::render::{FontProvider, GrayscaleGlyph};
 use easy_ui_core::style::FontId;
 use fontdue::{Font, FontSettings};
 
-/// TTF loading error.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TtfError {
-    /// Failed to parse font binary data.
-    InvalidFontData,
-}
+/// TTF loading error (unified alias of [`easy_ui_core::error::AssetError`]).
+pub type TtfError = AssetError;
 
 #[derive(Clone, Debug)]
 struct CachedGlyph {
@@ -59,7 +56,7 @@ impl TtfFont {
             scale: medium_px.max(small_px),
             ..FontSettings::default()
         };
-        let font = Font::from_bytes(bytes, settings).map_err(|_| TtfError::InvalidFontData)?;
+        let font = Font::from_bytes(bytes, settings).map_err(|_| AssetError::DecodeFailed)?;
         let (small_line_h, small_ascent) = compute_line_metrics(&font, small_px);
         let (medium_line_h, medium_ascent) = compute_line_metrics(&font, medium_px);
 

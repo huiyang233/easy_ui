@@ -2,16 +2,11 @@
 
 use alloc::vec::Vec;
 
+use easy_ui_core::error::AssetError;
 use easy_ui_core::widget::{ImageData, ImageFormat};
 
-/// Runtime image decoding error.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ImageDecodeError {
-    /// Unsupported image format or corrupted byte stream.
-    DecodeFailed,
-    /// Image dimensions exceed `u16::MAX`.
-    DimensionsTooLarge,
-}
+/// Runtime image decoding error (unified alias of [`easy_ui_core::error::AssetError`]).
+pub type ImageDecodeError = AssetError;
 
 /// Runtime-decoded image owning its pixel buffer (can be borrowed as [`ImageData`] for `Image::new`).
 #[derive(Clone, Debug)]

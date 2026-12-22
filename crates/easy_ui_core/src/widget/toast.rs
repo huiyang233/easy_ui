@@ -2,7 +2,7 @@
 
 use crate::color::Color;
 use crate::geometry::{Point, Rect, Size};
-use crate::input::UiEvent;
+use crate::input::{EventResult, UiEvent};
 use crate::layout::{EventCtx, LayoutCtx, RenderCtx};
 use crate::render::Renderer;
 use crate::style::{FontId, Style, Styled};
@@ -306,7 +306,7 @@ where
         rect: Rect,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> Option<Msg> {
+    ) -> EventResult<Msg> {
         self.content.handle_event(state, rect, event, ctx)
     }
 
@@ -399,7 +399,7 @@ where
         rect: Rect,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> (bool, Option<Msg>) {
+    ) -> EventResult<Msg> {
         // Toasts never intercept input events; pass directly through to the inner widget
         self.content.handle_overlay_event(state, rect, event, ctx)
     }

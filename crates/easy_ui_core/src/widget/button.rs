@@ -2,7 +2,7 @@
 
 use crate::geometry::{Edges, Point, Rect, Size};
 use crate::impl_styled;
-use crate::input::{NavEvent, PointerEvent, UiEvent};
+use crate::input::{EventResult, NavEvent, PointerEvent, UiEvent};
 use crate::layout::{EventCtx, LayoutCtx, RenderCtx};
 use crate::render::{Renderer, render_box};
 use crate::style::{Border, Style};
@@ -172,10 +172,10 @@ impl<State, Msg: Copy> Widget<State, Msg> for Button<'_, State, Msg> {
         rect: Rect,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> Option<Msg> {
+    ) -> EventResult<Msg> {
         let inherited = ctx.inherited.inherit(&self.style);
         if inherited.disabled {
-            return None;
+            return EventResult::Ignored;
         }
         let (slot, is_focused) = ctx.next_focus_slot();
 
@@ -185,30 +185,34 @@ impl<State, Msg: Copy> Widget<State, Msg> for Button<'_, State, Msg> {
                     f(state);
                     ctx.changed = true;
                 }
-                self.on_click
+                EventResult::consumed_or_emit(self.on_click)
             }
-            UiEvent::Nav(NavEvent::LongConfirm) if is_focused => self.on_long_press,
+            UiEvent::Nav(NavEvent::LongConfirm) if is_focused => {
+                EventResult::consumed_or_emit(self.on_long_press)
+            }
             UiEvent::Pointer(PointerEvent::PressDown(pos)) => {
                 if rect.contains(pos) {
                     self.pressed = true;
                     ctx.focus.set_current(slot);
                     ctx.changed = true;
+                    return EventResult::Consumed;
                 }
-                None
+                EventResult::Ignored
             }
             UiEvent::Pointer(PointerEvent::PressUp(_) | PointerEvent::Cancel) => {
                 if self.pressed {
                     self.pressed = false;
                     ctx.changed = true;
+                    return EventResult::Consumed;
                 }
-                None
+                EventResult::Ignored
             }
             UiEvent::Pointer(PointerEvent::DragStart { .. }) => {
                 if self.pressed {
                     self.pressed = false;
                     ctx.changed = true;
                 }
-                None
+                EventResult::Ignored
             }
             UiEvent::Pointer(PointerEvent::Click(pos)) => {
                 if rect.contains(pos) {
@@ -216,19 +220,19 @@ impl<State, Msg: Copy> Widget<State, Msg> for Button<'_, State, Msg> {
                         f(state);
                         ctx.changed = true;
                     }
-                    return self.on_click;
+                    return EventResult::consumed_or_emit(self.on_click);
                 }
-                None
+                EventResult::Ignored
             }
             UiEvent::Pointer(PointerEvent::LongPress(pos)) => {
                 if rect.contains(pos) {
                     self.pressed = false;
                     ctx.changed = true;
-                    return self.on_long_press;
+                    return EventResult::consumed_or_emit(self.on_long_press);
                 }
-                None
+                EventResult::Ignored
             }
-            _ => None,
+            _ => EventResult::Ignored,
         }
     }
 }

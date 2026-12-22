@@ -5,7 +5,7 @@ use crate::anim::{Animated, Easing};
 use crate::color::Color;
 use crate::geometry::{Px, Rect, Size};
 use crate::impl_styled;
-use crate::input::{NavEvent, PointerEvent, UiEvent};
+use crate::input::{EventResult, NavEvent, PointerEvent, UiEvent};
 use crate::layout::{EditNavAction, EventCtx, LayoutCtx, RenderCtx};
 use crate::render::{Renderer, render_box};
 use crate::style::Style;
@@ -38,7 +38,7 @@ pub trait CarouselItems<State, Msg> {
         rect: Rect,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> Option<Msg>;
+    ) -> EventResult<Msg>;
 
     /// Advances animations inside all child cards.
     fn tick_items(&mut self, dt_ms: u32) -> bool;
@@ -58,7 +58,7 @@ pub trait CarouselItems<State, Msg> {
         rect: Rect,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> (bool, Option<Msg>);
+    ) -> EventResult<Msg>;
 }
 
 impl<State, Msg> CarouselItems<State, Msg> for EmptyChildren {
@@ -87,8 +87,8 @@ impl<State, Msg> CarouselItems<State, Msg> for EmptyChildren {
         _rect: Rect,
         _event: UiEvent,
         _ctx: &mut EventCtx<'_>,
-    ) -> Option<Msg> {
-        None
+    ) -> EventResult<Msg> {
+        EventResult::Ignored
     }
 
     fn tick_items(&mut self, _dt_ms: u32) -> bool {
@@ -110,8 +110,8 @@ impl<State, Msg> CarouselItems<State, Msg> for EmptyChildren {
         _rect: Rect,
         _event: UiEvent,
         _ctx: &mut EventCtx<'_>,
-    ) -> (bool, Option<Msg>) {
-        (false, None)
+    ) -> EventResult<Msg> {
+        EventResult::Ignored
     }
 }
 
@@ -159,14 +159,14 @@ where
         rect: Rect,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> Option<Msg> {
+    ) -> EventResult<Msg> {
         let hc = self.head.item_count();
         if index < hc {
             self.head.handle_item_event(index, state, rect, event, ctx)
         } else if index == hc {
             self.tail.handle_event(state, rect, event, ctx)
         } else {
-            None
+            EventResult::Ignored
         }
     }
 
@@ -192,10 +192,10 @@ where
         rect: Rect,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> (bool, Option<Msg>) {
-        let (consumed, msg) = self.tail.handle_overlay_event(state, rect, event, ctx);
-        if consumed {
-            return (true, msg);
+    ) -> EventResult<Msg> {
+        let res = self.tail.handle_overlay_event(state, rect, event, ctx);
+        if res.is_handled() {
+            return res;
         }
         self.head.handle_items_overlay_event(state, rect, event, ctx)
     }
@@ -238,10 +238,10 @@ macro_rules! impl_carousel_tuple {
                 rect: Rect,
                 event: UiEvent,
                 ctx: &mut EventCtx<'_>,
-            ) -> Option<Msg> {
+            ) -> EventResult<Msg> {
                 match index {
                     $($idx => self.$idx.handle_event(state, rect, event, ctx),)+
-                    _ => None,
+                    _ => EventResult::Ignored,
                 }
             }
 
@@ -271,14 +271,14 @@ macro_rules! impl_carousel_tuple {
                 rect: Rect,
                 event: UiEvent,
                 ctx: &mut EventCtx<'_>,
-            ) -> (bool, Option<Msg>) {
+            ) -> EventResult<Msg> {
                 $(
-                    let (consumed, msg) = self.$idx.handle_overlay_event(state, rect, event, ctx);
-                    if consumed {
-                        return (true, msg);
+                    let res = self.$idx.handle_overlay_event(state, rect, event, ctx);
+                    if res.is_handled() {
+                        return res;
                     }
                 )+
-                (false, None)
+                EventResult::Ignored
             }
         }
     };
@@ -659,11 +659,11 @@ where
         rect: Rect,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> Option<Msg> {
+    ) -> EventResult<Msg> {
         let inherited = ctx.inherited.inherit(&self.style);
         let count = self.items.item_count();
         if inherited.disabled || count == 0 {
-            return None;
+            return EventResult::Ignored;
         }
         let (slot, is_focused) = if self.direct_nav {
             (0, false)
@@ -687,7 +687,7 @@ where
                     | PointerEvent::DragEnd { .. }
             )
         );
-        let child_msg = if !self.dragging || !is_drag_event {
+        let child_res = if !self.dragging || !is_drag_event {
             self.items
                 .handle_item_event(active_idx, state, active_rect, event, ctx)
         } else {
@@ -695,12 +695,12 @@ where
             ctx.focus_cursor = ctx
                 .focus_cursor
                 .saturating_add(self.items.item_focus_count(active_idx, state));
-            None
+            EventResult::Ignored
         };
         ctx.inherited = prev_inherited;
 
-        if child_msg.is_some() || ctx.handled {
-            return child_msg;
+        if child_res.is_handled() {
+            return child_res;
         }
 
         // 2. If unconsumed by children, handle dragging, snapping, side-card click, scroll wheel, and encoder navigation
@@ -716,16 +716,14 @@ where
                 let raw = self.drag_start_fp - (dx * 1000) / step_px;
                 self.pos_fp.snap(raw.clamp(-280, max_fp + 280));
                 ctx.changed = true;
-                ctx.consume();
-                None
+                EventResult::Consumed
             }
             UiEvent::Pointer(PointerEvent::DragMove { start, current, .. }) if self.dragging => {
                 let dx = current.x.saturating_sub(start.x);
                 let raw = self.drag_start_fp - (dx * 1000) / step_px;
                 self.pos_fp.snap(raw.clamp(-280, max_fp + 280));
                 ctx.changed = true;
-                ctx.consume();
-                None
+                EventResult::Consumed
             }
             UiEvent::Pointer(PointerEvent::DragEnd { total_delta, .. }) if self.dragging => {
                 self.dragging = false;
@@ -739,22 +737,19 @@ where
                     self.active_index()
                 };
                 ctx.changed = true;
-                ctx.consume();
-                self.snap_to(state, target_idx)
+                EventResult::consumed_or_emit(self.snap_to(state, target_idx))
             }
             UiEvent::Pointer(PointerEvent::PressUp(_) | PointerEvent::Cancel) if self.dragging => {
                 self.dragging = false;
                 let idx = self.active_index();
                 ctx.changed = true;
-                ctx.consume();
-                self.snap_to(state, idx)
+                EventResult::consumed_or_emit(self.snap_to(state, idx))
             }
             // Clicking the centered card activates it when `on_activate` is bound
             UiEvent::Pointer(PointerEvent::Click(pos))
                 if active_rect.contains(pos) && self.on_activate.is_some() =>
             {
-                ctx.consume();
-                self.on_activate.map(|f| f(active_idx))
+                EventResult::consumed_or_emit(self.on_activate.map(|f| f(active_idx)))
             }
             // Clicking a left/right side card snaps it to center
             UiEvent::Pointer(PointerEvent::Click(pos))
@@ -768,8 +763,7 @@ where
                     active_idx.saturating_sub(1)
                 };
                 ctx.changed = true;
-                ctx.consume();
-                self.snap_to(state, next)
+                EventResult::consumed_or_emit(self.snap_to(state, next))
             }
             UiEvent::Pointer(PointerEvent::Scroll(delta)) if delta != 0 => {
                 let next = if delta > 0 {
@@ -778,18 +772,17 @@ where
                     active_idx.saturating_sub(1)
                 };
                 ctx.changed = true;
-                ctx.consume();
-                self.snap_to(state, next)
+                EventResult::consumed_or_emit(self.snap_to(state, next))
             }
             _ => match ctx.handle_edit_nav(is_focused, event) {
-                EditNavAction::Handled => None,
+                EditNavAction::Handled => EventResult::Consumed,
                 EditNavAction::Adjust(delta) => {
                     let next = (active_idx as i32 + i32::from(delta))
                         .clamp(0, count.saturating_sub(1) as i32) as usize;
                     ctx.changed = true;
-                    self.snap_to(state, next)
+                    EventResult::consumed_or_emit(self.snap_to(state, next))
                 }
-                EditNavAction::Ignored => None,
+                EditNavAction::Ignored => EventResult::Ignored,
             },
         }
     }
@@ -815,12 +808,12 @@ where
         rect: Rect,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> (bool, Option<Msg>) {
-        let (consumed, msg) = self
+    ) -> EventResult<Msg> {
+        let res = self
             .items
             .handle_items_overlay_event(state, rect, event, ctx);
-        if consumed || msg.is_some() {
-            return (consumed, msg);
+        if res.is_handled() {
+            return res;
         }
 
         if self.direct_nav
@@ -834,24 +827,21 @@ where
                 UiEvent::Nav(NavEvent::Next) => {
                     let next = active_idx.saturating_add(1).min(count.saturating_sub(1));
                     ctx.changed = true;
-                    ctx.consume();
-                    return (true, self.snap_to(state, next));
+                    return EventResult::consumed_or_emit(self.snap_to(state, next));
                 }
                 UiEvent::Nav(NavEvent::Prev) => {
                     let prev = active_idx.saturating_sub(1);
                     ctx.changed = true;
-                    ctx.consume();
-                    return (true, self.snap_to(state, prev));
+                    return EventResult::consumed_or_emit(self.snap_to(state, prev));
                 }
                 UiEvent::Nav(NavEvent::Confirm) => {
-                    ctx.consume();
-                    return (true, self.on_activate.map(|f| f(active_idx)));
+                    return EventResult::consumed_or_emit(self.on_activate.map(|f| f(active_idx)));
                 }
                 _ => {}
             }
         }
 
-        (false, None)
+        EventResult::Ignored
     }
 }
 

@@ -617,9 +617,9 @@ impl<State, Msg> Widget<State, Msg> for CarouselPicker<'_, State, Msg> {
         rect: Rect,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> Option<Msg> {
+    ) -> EventResult<Msg> {
         if self.cards.is_empty() {
-            return None;
+            return EventResult::Ignored;
         }
         let (slot, is_focused) = ctx.next_focus_slot();
         let max_fp = self.max_fp();
@@ -631,8 +631,7 @@ impl<State, Msg> Widget<State, Msg> for CarouselPicker<'_, State, Msg> {
                 self.dragging = true;
                 self.drag_start_fp = self.pos_fp.current();
                 self.drag_total_dx = 0;
-                ctx.consume();
-                None
+                EventResult::Consumed
             }
             UiEvent::Pointer(PointerEvent::DragStart { start, current }) if rect.contains(start) => {
                 self.dragging = true;
@@ -642,8 +641,7 @@ impl<State, Msg> Widget<State, Msg> for CarouselPicker<'_, State, Msg> {
                 let raw = self.drag_start_fp - (dx * 1000) / Self::SLOT_STEP_PX;
                 self.pos_fp.snap(raw.clamp(-280, max_fp + 280));
                 ctx.changed = true;
-                ctx.consume();
-                None
+                EventResult::Consumed
             }
             UiEvent::Pointer(PointerEvent::DragMove { start, current, .. }) if self.dragging => {
                 let dx = current.x.saturating_sub(start.x);
@@ -651,8 +649,7 @@ impl<State, Msg> Widget<State, Msg> for CarouselPicker<'_, State, Msg> {
                 let raw = self.drag_start_fp - (dx * 1000) / Self::SLOT_STEP_PX;
                 self.pos_fp.snap(raw.clamp(-280, max_fp + 280));
                 ctx.changed = true;
-                ctx.consume();
-                None
+                EventResult::Consumed
             }
             UiEvent::Pointer(PointerEvent::DragEnd { total_delta, .. }) if self.dragging => {
                 self.dragging = false;
@@ -669,16 +666,14 @@ impl<State, Msg> Widget<State, Msg> for CarouselPicker<'_, State, Msg> {
                 };
                 self.snap_to_index(state, target_idx);
                 ctx.changed = true;
-                ctx.consume();
-                None
+                EventResult::Consumed
             }
             UiEvent::Pointer(PointerEvent::PressUp(_) | PointerEvent::Cancel) if self.dragging => {
                 self.dragging = false;
                 let idx = self.current_nearest_index();
                 self.snap_to_index(state, idx);
                 ctx.changed = true;
-                ctx.consume();
-                None
+                EventResult::Consumed
             }
             // Click side card to smoothly center it; click center card to open the feature
             UiEvent::Pointer(PointerEvent::Click(pos)) if rect.contains(pos) => {
@@ -688,7 +683,7 @@ impl<State, Msg> Widget<State, Msg> for CarouselPicker<'_, State, Msg> {
                 let cur_idx = self.current_nearest_index();
                 if dx.abs() <= Self::BASE_CARD_W / 2 {
                     ctx.changed = true;
-                    return self.on_select.map(|f| f(cur_idx));
+                    return EventResult::consumed_or_emit(self.on_select.map(|f| f(cur_idx)));
                 }
                 let next_idx = if dx > 0 {
                     cur_idx.saturating_add(1)
@@ -697,7 +692,7 @@ impl<State, Msg> Widget<State, Msg> for CarouselPicker<'_, State, Msg> {
                 };
                 self.snap_to_index(state, next_idx);
                 ctx.changed = true;
-                None
+                EventResult::Consumed
             }
             // Switch cards directly via mouse wheel
             UiEvent::Pointer(PointerEvent::Scroll(delta)) if delta != 0 => {
@@ -709,8 +704,7 @@ impl<State, Msg> Widget<State, Msg> for CarouselPicker<'_, State, Msg> {
                 };
                 self.snap_to_index(state, next);
                 ctx.changed = true;
-                ctx.consume();
-                None
+                EventResult::Consumed
             }
             // Switch and confirm via encoder/arrow keys (arrow keys work immediately on launch)
             UiEvent::Nav(NavEvent::Adjust(delta)) if delta != 0 => {
@@ -720,13 +714,13 @@ impl<State, Msg> Widget<State, Msg> for CarouselPicker<'_, State, Msg> {
                     as usize;
                 self.snap_to_index(state, next);
                 ctx.changed = true;
-                None
+                EventResult::Consumed
             }
             UiEvent::Nav(NavEvent::Confirm) if is_focused => {
                 let cur = self.current_nearest_index();
-                self.on_select.map(|f| f(cur))
+                EventResult::consumed_or_emit(self.on_select.map(|f| f(cur)))
             }
-            _ => None,
+            _ => EventResult::Ignored,
         }
     }
 

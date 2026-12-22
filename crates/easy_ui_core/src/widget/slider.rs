@@ -2,7 +2,7 @@
 
 use crate::geometry::{Point, Rect, Size};
 use crate::impl_styled;
-use crate::input::{PointerEvent, UiEvent};
+use crate::input::{EventResult, PointerEvent, UiEvent};
 use crate::layout::{EditNavAction, EventCtx, LayoutCtx, RenderCtx};
 use crate::render::Renderer;
 use crate::style::Style;
@@ -151,23 +151,23 @@ impl<State, Msg> Widget<State, Msg> for Slider<State, Msg> {
         rect: Rect,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> Option<Msg> {
+    ) -> EventResult<Msg> {
         let inherited = ctx.inherited.inherit(&self.style);
         if inherited.disabled {
-            return None;
+            return EventResult::Ignored;
         }
         let (slot, is_focused) = ctx.next_focus_slot();
 
-        let apply_val = |state: &mut State, v: i32, ctx: &mut EventCtx<'_>| -> Option<Msg> {
+        let apply_val = |state: &mut State, v: i32, ctx: &mut EventCtx<'_>| -> EventResult<Msg> {
             if let Some(f) = self.on_change_state {
                 f(state, v);
                 ctx.changed = true;
             }
-            self.on_change.map(|f| f(v))
+            EventResult::consumed_or_emit(self.on_change.map(|f| f(v)))
         };
 
         match ctx.handle_edit_nav(is_focused, event) {
-            EditNavAction::Handled => return None,
+            EditNavAction::Handled => return EventResult::Consumed,
             EditNavAction::Adjust(delta) => {
                 let cur = (self.value_fn)(state);
                 let next = cur
@@ -183,20 +183,17 @@ impl<State, Msg> Widget<State, Msg> for Slider<State, Msg> {
                 self.dragging = true;
                 ctx.focus.set_current(slot);
                 ctx.changed = true;
-                ctx.consume();
                 let v = self.value_from_x(rect, pos.x);
                 apply_val(state, v, ctx)
             }
             UiEvent::Pointer(PointerEvent::DragStart { start, current }) if rect.contains(start) => {
                 self.dragging = true;
                 ctx.changed = true;
-                ctx.consume();
                 let v = self.value_from_x(rect, current.x);
                 apply_val(state, v, ctx)
             }
             UiEvent::Pointer(PointerEvent::DragMove { current, .. }) if self.dragging => {
                 ctx.changed = true;
-                ctx.consume();
                 let v = self.value_from_x(rect, current.x);
                 apply_val(state, v, ctx)
             }
@@ -205,11 +202,11 @@ impl<State, Msg> Widget<State, Msg> for Slider<State, Msg> {
             ) => {
                 if self.dragging {
                     self.dragging = false;
-                    ctx.consume();
+                    return EventResult::Consumed;
                 }
-                None
+                EventResult::Ignored
             }
-            _ => None,
+            _ => EventResult::Ignored,
         }
     }
 }

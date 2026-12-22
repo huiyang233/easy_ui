@@ -2,7 +2,7 @@
 
 use crate::geometry::{Point, Rect, Size};
 use crate::impl_styled;
-use crate::input::{NavEvent, PointerEvent, UiEvent};
+use crate::input::{EventResult, NavEvent, PointerEvent, UiEvent};
 use crate::layout::{EventCtx, LayoutCtx, RenderCtx};
 use crate::render::Renderer;
 use crate::style::Style;
@@ -133,10 +133,10 @@ impl<State, Msg> Widget<State, Msg> for Checkbox<'_, State, Msg> {
         rect: Rect,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> Option<Msg> {
+    ) -> EventResult<Msg> {
         let inherited = ctx.inherited.inherit(&self.style);
         if inherited.disabled {
-            return None;
+            return EventResult::Ignored;
         }
         let (slot, is_focused) = ctx.next_focus_slot();
         let next = !(self.checked_fn)(state);
@@ -147,7 +147,7 @@ impl<State, Msg> Widget<State, Msg> for Checkbox<'_, State, Msg> {
                     f(state, next);
                     ctx.changed = true;
                 }
-                self.on_toggle.map(|f| f(next))
+                EventResult::consumed_or_emit(self.on_toggle.map(|f| f(next)))
             }
             UiEvent::Pointer(PointerEvent::Click(pos)) if rect.contains(pos) => {
                 ctx.focus.set_current(slot);
@@ -155,9 +155,9 @@ impl<State, Msg> Widget<State, Msg> for Checkbox<'_, State, Msg> {
                     f(state, next);
                 }
                 ctx.changed = true;
-                self.on_toggle.map(|f| f(next))
+                EventResult::consumed_or_emit(self.on_toggle.map(|f| f(next)))
             }
-            _ => None,
+            _ => EventResult::Ignored,
         }
     }
 }

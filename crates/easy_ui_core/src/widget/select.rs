@@ -3,7 +3,7 @@
 use crate::color::Color;
 use crate::geometry::{Edges, Point, Rect, Size};
 use crate::impl_styled;
-use crate::input::{NavEvent, PointerEvent, UiEvent};
+use crate::input::{EventResult, NavEvent, PointerEvent, UiEvent};
 use crate::layout::{EventCtx, LayoutCtx, RenderCtx};
 use crate::render::{Renderer, render_box};
 use crate::style::Style;
@@ -255,9 +255,9 @@ impl<State, Msg> Widget<State, Msg> for Select<'_, State, Msg> {
         root_rect: Rect,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> (bool, Option<Msg>) {
+    ) -> EventResult<Msg> {
         if !self.expanded {
-            return (false, None);
+            return EventResult::Ignored;
         }
 
         let len = self.options.len();
@@ -265,7 +265,7 @@ impl<State, Msg> Widget<State, Msg> for Select<'_, State, Msg> {
             self.expanded = false;
             ctx.focus.exit_edit();
             ctx.changed = true;
-            return (true, None);
+            return EventResult::Consumed;
         }
 
         match event {
@@ -275,7 +275,7 @@ impl<State, Msg> Widget<State, Msg> for Select<'_, State, Msg> {
                     (self.hover_idx as i32 + i32::from(delta)).rem_euclid(len as i32) as usize;
                 self.hover_idx = next;
                 ctx.changed = true;
-                (true, None)
+                EventResult::Consumed
             }
             UiEvent::Nav(NavEvent::Confirm) => {
                 let chosen = self.hover_idx.min(len.saturating_sub(1));
@@ -285,13 +285,13 @@ impl<State, Msg> Widget<State, Msg> for Select<'_, State, Msg> {
                     f(state, chosen);
                 }
                 ctx.changed = true;
-                (true, self.on_change.map(|f| f(chosen)))
+                EventResult::consumed_or_emit(self.on_change.map(|f| f(chosen)))
             }
             UiEvent::Nav(NavEvent::Back) => {
                 self.expanded = false;
                 ctx.focus.exit_edit();
                 ctx.changed = true;
-                (true, None)
+                EventResult::Consumed
             }
             // Touch: clicking an overlay item selects and closes; clicking outside closes and blocks pass-through clicks
             UiEvent::Pointer(PointerEvent::Click(pos)) => {
@@ -306,17 +306,19 @@ impl<State, Msg> Widget<State, Msg> for Select<'_, State, Msg> {
                         if let Some(f) = self.on_change_state {
                             f(state, idx);
                         }
-                        return (true, self.on_change.map(|f| f(idx)));
+                        return EventResult::consumed_or_emit(self.on_change.map(|f| f(idx)));
                     }
-                    return (true, None);
+                    return EventResult::Consumed;
                 }
                 self.expanded = false;
                 ctx.focus.exit_edit();
                 ctx.changed = true;
-                (true, None)
+                EventResult::Consumed
             }
-            UiEvent::Pointer(PointerEvent::PressDown(_) | PointerEvent::PressUp(_)) => (true, None),
-            _ => (false, None),
+            UiEvent::Pointer(PointerEvent::PressDown(_) | PointerEvent::PressUp(_)) => {
+                EventResult::Consumed
+            }
+            _ => EventResult::Ignored,
         }
     }
 
@@ -326,17 +328,17 @@ impl<State, Msg> Widget<State, Msg> for Select<'_, State, Msg> {
         rect: Rect,
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
-    ) -> Option<Msg> {
+    ) -> EventResult<Msg> {
         let inherited = ctx.inherited.inherit(&self.style);
         if inherited.disabled {
-            return None;
+            return EventResult::Ignored;
         }
         let header_h = u32::from(self.header_height);
         let header_rect = Rect::new(rect.left(), rect.top(), rect.size.width, header_h);
         let (header_slot, header_focused) = ctx.next_focus_slot();
 
         if self.expanded {
-            return None;
+            return EventResult::Ignored;
         }
 
         match event {
@@ -345,7 +347,7 @@ impl<State, Msg> Widget<State, Msg> for Select<'_, State, Msg> {
                 self.hover_idx = (self.selected_fn)(state);
                 ctx.focus.enter_edit();
                 ctx.changed = true;
-                None
+                EventResult::Consumed
             }
             UiEvent::Pointer(PointerEvent::Click(pos)) if header_rect.contains(pos) => {
                 self.expanded = true;
@@ -353,9 +355,9 @@ impl<State, Msg> Widget<State, Msg> for Select<'_, State, Msg> {
                 ctx.focus.set_current(header_slot);
                 ctx.focus.enter_edit();
                 ctx.changed = true;
-                None
+                EventResult::Consumed
             }
-            _ => None,
+            _ => EventResult::Ignored,
         }
     }
 }
