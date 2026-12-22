@@ -50,6 +50,40 @@ const WIFI_ICON: ImageData<'static> = image!(
     format = alpha8,
     size = (16, 16)
 );
+const UI_FONT_BYTES: &[u8] = include_bytes!("../assets/ui_13.euf");
+
+enum SparkFont {
+    Euf(EufFont<'static>),
+    Fallback(BuiltinFont),
+}
+
+impl FontProvider for SparkFont {
+    fn line_height(&self, font: FontId) -> u16 {
+        match self {
+            Self::Euf(f) => f.line_height(),
+            Self::Fallback(f) => f.line_height(font),
+        }
+    }
+
+    fn advance_x(&self, font: FontId, ch: char) -> Option<u16> {
+        match self {
+            Self::Euf(f) => f.advance_x(font, ch),
+            Self::Fallback(f) => f.advance_x(font, ch),
+        }
+    }
+
+    fn with_glyph(
+        &self,
+        font: FontId,
+        ch: char,
+        f: &mut dyn FnMut(GrayscaleGlyph<'_>),
+    ) -> bool {
+        match self {
+            Self::Euf(euf) => euf.with_glyph(font, ch, f),
+            Self::Fallback(b) => b.with_glyph(font, ch, f),
+        }
+    }
+}
 
 const PROFILES: &[&str] = &["FSMC 60Hz", "OLED Mode", "Low Power"];
 const NODES: &[&str] = &[
@@ -109,6 +143,7 @@ struct DashboardState {
     bench_heavy: bool,
     bench_frame: u32,
     balls: [Ball; BALL_COUNT],
+    cpu_history: [i32; 16],
     toasts: ToastManager<4>,
 }
 
@@ -144,7 +179,15 @@ impl DashboardState {
                 Ball { x: 115, y: 45, vx: -3, vy: 3, r: 7, color: Color::rgb(20, 184, 166) },
                 Ball { x: 155, y: 35, vx: 3, vy: 2, r: 8, color: Color::rgb(250, 204, 21) },
             ],
+            cpu_history: [32, 38, 45, 40, 52, 60, 48, 36, 44, 58, 65, 50, 42, 47, 55, 36],
             toasts: ToastManager::new(ToastPolicy::Replace),
+        }
+    }
+
+    fn push_cpu_sample(&mut self, val: u32) {
+        self.cpu_history.rotate_left(1);
+        if let Some(last) = self.cpu_history.last_mut() {
+            *last = val as i32;
         }
     }
 
@@ -251,6 +294,10 @@ fn build_overview_tab() -> impl Widget<DashboardState, Msg> {
                         .on_change_state(|s, v| s.backlight = v),
                     ProgressBar::new(|s: &DashboardState| s.backlight.max(0) as u32, 100)
                         .show_percent(true),
+                    Sparkline::new(|s: &DashboardState| &s.cpu_history)
+                        .range(0, 100)
+                        .color(Color::rgb(59, 130, 246))
+                        .height(26.px()),
                 )),
             Button::new("Async Sync Now")
                 .radius(6)
@@ -581,7 +628,9 @@ async fn main(spawner: Spawner) {
     let fb: &'static mut [u16; (LCD_WIDTH as usize) * (LCD_HEIGHT as usize)] =
         FRAMEBUFFER.init([0u16; (LCD_WIDTH as usize) * (LCD_HEIGHT as usize)]);
 
-    let mut app = App::new(build_root(), Theme::dark());
+    let font = EufFont::parse(UI_FONT_BYTES)
+        .map_or(SparkFont::Fallback(BuiltinFont), SparkFont::Euf);
+    let mut app = App::with_fonts(build_root(), Theme::dark(), font);
     app.set_perf_overlay(PerfOverlayConfig::only_fps().corner(OverlayCorner::BottomRight));
 
     let mut state = DashboardState::new();
@@ -671,6 +720,7 @@ async fn main(spawner: Spawner) {
                     state.cpu_pct = sample.cpu_pct;
                     state.temp_pct = sample.temp_pct;
                     state.battery_pct = sample.battery_pct;
+                    state.push_cpu_sample(sample.cpu_pct);
                     if sample.manual {
                         state.toasts.success("Async sync OK!");
                     }

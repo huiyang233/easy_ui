@@ -1650,3 +1650,44 @@ fn test_tab_view_flex_grow_enables_vertical_scroll_into_view() {
     assert!(app.render(&state, &mut renderer).is_ok());
     assert!(app.tick(16));
 }
+
+#[test]
+fn test_chart_sparkline_spinner_and_page_transition() {
+    struct DashState {
+        samples: [i32; 6],
+        nav: NavStack<u8, 4>,
+    }
+    let mut state = DashState {
+        samples: [10, 35, 22, 60, 48, 85],
+        nav: NavStack::new(0),
+    };
+
+    let page0 = Column::new().gap(4.px()).children((
+        Chart::new(|s: &DashState| &s.samples)
+            .range(0, 100)
+            .show_dots(true)
+            .height(60.px()),
+        Sparkline::new(|s: &DashState| &s.samples).height(24.px()),
+        Spinner::new().size(24.px(), 24.px()),
+    ));
+    let page1 = Label::new("Page 1");
+
+    let router = Router::with_depth(|s: &DashState| s.nav.snapshot())
+        .transition(PageTransition::SlideHorizontal)
+        .page(0, page0)
+        .page(1, page1);
+
+    let mut app = App::new(router, Theme::dark());
+    let mut renderer = MockRenderer::new(200, 160);
+
+    assert!(app.render::<DashState, (), _>(&state, &mut renderer).is_ok());
+    assert!(renderer.blend_draws + renderer.pixel_draws + renderer.rect_fills > 0);
+    // Spinner ticks continuously
+    assert!(app.tick::<DashState, ()>(16));
+
+    // Push route 1 -> triggers SlideHorizontal page transition animation
+    assert!(state.nav.push(1));
+    assert!(app.render::<DashState, (), _>(&state, &mut renderer).is_ok());
+    assert!(app.tick::<DashState, ()>(30));
+    assert!(app.tick::<DashState, ()>(300));
+}

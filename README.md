@@ -103,10 +103,28 @@ let router = LazyRouter::<DeviceState, Route, ActivePage, 8>::new(
 
 | Category | Widgets |
 | :--- | :--- |
-| **Layout & Containers** | `Column`, `Row`, `Flex`, `Container`, `Divider`, `Tabs`, `Carousel`, `Modal`, `ToastOverlay` |
-| **Display & Media** | `Label` (`Clip` / `Ellipsis` / `Wrap` / `Marquee`), `DynamicLabel`, `Image`, `DynamicImage`, `ProgressBar`, `RingGauge`, `Canvas` |
+| **Layout & Containers** | `Column`, `Row`, `Flex`, `Container`, `Divider`, `Tabs`, `TabView`, `BottomNav`, `BottomNavView`, `Carousel`, `Modal`, `ToastOverlay` |
+| **Display & Media** | `Label` (`Clip` / `Ellipsis` / `Wrap` / `Marquee`), `DynamicLabel`, `Image`, `DynamicImage`, `ProgressBar`, `RingGauge`, `Chart`, `Sparkline`, `Spinner`, `Canvas` |
 | **Inputs & Forms** | `Button`, `Switch`, `Slider`, `Checkbox`, `Radio`, `Select` (floating dropdown), `TextInput`, `VirtualKeyboard` (QWERTY + Numeric) |
-| **Data & Navigation** | `ListView`, `CustomListView` (virtualized custom row painter), `Router`, `LazyRouter`, `NavStack`, `PerfOverlay` (FPS / CPU / RAM) |
+| **Data & Navigation** | `ListView`, `CustomListView` (virtualized custom row painter), `Router`, `LazyRouter` (with `PageTransition`), `NavStack`, `PerfOverlay` (FPS / CPU / RAM) |
+
+---
+
+## Real Hardware Benchmarks (STM32F407ZGT6 @ 168 MHz)
+
+Tested on **RT-Thread Spark V1 (STM32F407ZGT6, 240×240 ST7789V3 FSMC 8080)** running full-async `embassy-stm32 0.6` with 4 concurrent async tasks (`examples/stm32f407_spark`):
+
+| Metric | Measured Result | Notes |
+| :--- | :--- | :--- |
+| **Flash Footprint** | **160.8 KB** / 1024 KB (`15.7%`) | Full Embassy async + 4-tab Dashboard + `defmt` + SVG + 4-bit `.euf` font |
+| **UI + Async Tasks RAM** | **6.85 KB** | Zero heap allocation (`0 alloc`), zero fragmentation |
+| **Framebuffer RAM** | `112.5 KB` (full) or **`14.4 KB`** (`Rgb565StripFramebuffer` 1/8 strip) | Works on both 128 KB+ and 32–64 KB MCUs |
+| **Stress FPS (5 Balls + 12 Bars)** | **45 FPS** (256-level SDF AA) / **50 FPS** (`fast-shapes`) | Pure software CPU rendering + full FSMC flush |
+| **Heavy FPS (12 Balls + 11 Lines + 12 Bars)** | **20 FPS** (256-level SDF AA) / **40 FPS** (`fast-shapes`) | Narrow-band SDF / integer Bresenham |
+
+<p align="center">
+  <img src="./docs/assets/stm32f407_spark_live.jpg" width="320" alt="Easy UI running at 50 FPS on STM32F407 Spark V1" />
+</p>
 
 ---
 
@@ -115,7 +133,7 @@ let router = LazyRouter::<DeviceState, Route, ActivePage, 8>::new(
 | Crate / Directory | Description | `no_std` |
 | :--- | :--- | :---: |
 | [`crates/easy_ui_core`](./crates/easy_ui_core) | Zero-dependency core: widgets, Flex/Absolute layout, SDF renderer, dirty regions, themes, gestures, animations, routing | Yes |
-| [`crates/easy_ui_soft`](./crates/easy_ui_soft) | Software framebuffers (`Rgb32Framebuffer`, `Rgb565Framebuffer`) with pixel-level dirty-rect tracking | Yes |
+| [`crates/easy_ui_soft`](./crates/easy_ui_soft) | Software framebuffers (`Rgb32Framebuffer`, `Rgb565Framebuffer`, low-RAM `Rgb565StripFramebuffer`) with dirty-rect tracking | Yes |
 | [`crates/easy_ui_eg`](./crates/easy_ui_eg) | `embedded-graphics-core` `DrawTarget` adapter (`mipidsi`, `st7789`, `ili9341`, `ssd1306`, etc.) | Yes |
 | [`crates/easy_ui_stm32_dma2d`](./crates/easy_ui_stm32_dma2d) | Safe (`0 unsafe`) STM32 DMA2D (Chrom-ART) hardware 2D acceleration adapter (R2M fill + M2M_BLEND) | Yes |
 | [`crates/easy_ui_wgpu`](./crates/easy_ui_wgpu) | Hardware-accelerated `wgpu` GPU backend with dirty-row incremental texture upload | `std` |

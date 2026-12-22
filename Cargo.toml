@@ -25,16 +25,20 @@ exclude = ["examples/wokwi_esp32c6", "examples/stm32f407_spark"]
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/huiyang233/easy_ui"
+homepage = "https://github.com/huiyang233/easy_ui"
+keywords = ["embedded", "no-std", "gui", "ui", "graphics"]
+categories = ["embedded", "no-std", "gui", "graphics"]
 
 [workspace.dependencies]
-easy_ui_core = { path = "crates/easy_ui_core" }
-easy_ui_soft = { path = "crates/easy_ui_soft" }
-easy_ui_eg = { path = "crates/easy_ui_eg" }
-easy_ui_stm32_dma2d = { path = "crates/easy_ui_stm32_dma2d" }
-easy_ui_wgpu = { path = "crates/easy_ui_wgpu" }
-easy_ui_image_macros = { path = "crates/easy_ui_image_macros" }
-easy_ui_image = { path = "crates/easy_ui_image" }
-easy_ui_ttf = { path = "crates/easy_ui_ttf" }
+easy_ui_core = { version = "0.1.0", path = "crates/easy_ui_core" }
+easy_ui_soft = { version = "0.1.0", path = "crates/easy_ui_soft" }
+easy_ui_eg = { version = "0.1.0", path = "crates/easy_ui_eg" }
+easy_ui_stm32_dma2d = { version = "0.1.0", path = "crates/easy_ui_stm32_dma2d" }
+easy_ui_wgpu = { version = "0.1.0", path = "crates/easy_ui_wgpu" }
+easy_ui_image_macros = { version = "0.1.0", path = "crates/easy_ui_image_macros" }
+easy_ui_image = { version = "0.1.0", path = "crates/easy_ui_image" }
+easy_ui_ttf = { version = "0.1.0", path = "crates/easy_ui_ttf" }
 embedded-graphics-core = "0.4"
 fontdue = { version = "0.9", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }

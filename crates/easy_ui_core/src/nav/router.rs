@@ -5,6 +5,7 @@ use core::marker::PhantomData;
 use crate::geometry::{Rect, Size};
 use crate::input::UiEvent;
 use crate::layout::{EventCtx, LayoutCtx, RenderCtx};
+use crate::nav::transition::{PageTransition, TransitionState};
 use crate::render::Renderer;
 use crate::style::{Style, Styled};
 use crate::widget::Widget;
@@ -238,6 +239,7 @@ pub struct Router<State, R: Copy + PartialEq, Pages = EmptyPages, const DEPTH: u
     last_route: Option<R>,
     last_depth: usize,
     focus_by_depth: [u16; DEPTH],
+    transition: TransitionState,
     pages: Pages,
     style: Style,
     _marker: PhantomData<fn(&State) -> R>,
@@ -252,6 +254,7 @@ impl<State, R: Copy + PartialEq> Router<State, R, EmptyPages, 8> {
             last_route: None,
             last_depth: 0,
             focus_by_depth: [0; 8],
+            transition: TransitionState::new(PageTransition::None),
             pages: EmptyPages,
             style: Style::new(),
             _marker: PhantomData,
@@ -268,6 +271,7 @@ impl<State, R: Copy + PartialEq, const DEPTH: usize> Router<State, R, EmptyPages
             last_route: None,
             last_depth: 0,
             focus_by_depth: [0; DEPTH],
+            transition: TransitionState::new(PageTransition::None),
             pages: EmptyPages,
             style: Style::new(),
             _marker: PhantomData,
@@ -276,6 +280,13 @@ impl<State, R: Copy + PartialEq, const DEPTH: usize> Router<State, R, EmptyPages
 }
 
 impl<State, R: Copy + PartialEq, Pages, const DEPTH: usize> Router<State, R, Pages, DEPTH> {
+    /// Sets the page transition animation style (`None`, `SlideHorizontal`, `SlideVertical`, or `Fade`).
+    #[must_use]
+    pub const fn transition(mut self, transition: PageTransition) -> Self {
+        self.transition.set_kind(transition);
+        self
+    }
+
     /// Registers a page widget tree for a route (zero-allocation static composition).
     #[must_use]
     pub fn page<W>(self, route: R, page: W) -> Router<State, R, PagePair<Pages, R, W>, DEPTH> {
@@ -284,6 +295,7 @@ impl<State, R: Copy + PartialEq, Pages, const DEPTH: usize> Router<State, R, Pag
             last_route: self.last_route,
             last_depth: self.last_depth,
             focus_by_depth: self.focus_by_depth,
+            transition: self.transition,
             pages: PagePair {
                 head: self.pages,
                 route,
@@ -370,6 +382,7 @@ where
                     ctx.focus.set_current(focus_base.saturating_add(restored));
                 }
             }
+            self.transition.trigger(depth >= self.last_depth);
             self.last_route = Some(route);
             self.last_depth = depth;
         } else if ctx.focus.current() >= focus_base
@@ -382,7 +395,25 @@ where
                 .min(usize::from(u16::MAX)) as u16;
         }
 
-        self.pages.render_active(route, state, rect, ctx)
+        let (draw_rect, fade_alpha) = self.transition.transform(rect);
+        let clipped = if draw_rect != rect {
+            ctx.renderer.push_clip(rect)
+        } else {
+            false
+        };
+        let faded = if let Some(a) = fade_alpha {
+            ctx.renderer.push_opacity(a)
+        } else {
+            false
+        };
+        let res = self.pages.render_active(route, state, draw_rect, ctx);
+        if faded {
+            ctx.renderer.pop_opacity();
+        }
+        if clipped {
+            ctx.renderer.pop_clip();
+        }
+        res
     }
 
     fn render_overlay<Ren: Renderer>(
@@ -420,6 +451,8 @@ where
     }
 
     fn tick(&mut self, dt_ms: u32) -> bool {
-        self.pages.tick_all(dt_ms)
+        let t = self.transition.tick(dt_ms);
+        let p = self.pages.tick_all(dt_ms);
+        t || p
     }
 }

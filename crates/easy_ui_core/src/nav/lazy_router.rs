@@ -3,6 +3,7 @@
 use crate::geometry::{Rect, Size};
 use crate::input::UiEvent;
 use crate::layout::{EventCtx, LayoutCtx, RenderCtx};
+use crate::nav::transition::{PageTransition, TransitionState};
 use crate::render::Renderer;
 use crate::style::{Style, Styled};
 use crate::widget::Widget;
@@ -116,6 +117,7 @@ pub struct LazyRouter<State, R: Copy + PartialEq, Page, const DEPTH: usize = 8> 
     active_page: Option<Page>,
     last_depth: usize,
     focus_stack: [usize; DEPTH],
+    transition: TransitionState,
     style: Style,
 }
 
@@ -130,8 +132,16 @@ impl<State, R: Copy + PartialEq, Page, const DEPTH: usize> LazyRouter<State, R, 
             active_page: None,
             last_depth: 0,
             focus_stack: [0; DEPTH],
+            transition: TransitionState::new(PageTransition::None),
             style: Style::new(),
         }
+    }
+
+    /// Sets the page transition animation style (`None`, `SlideHorizontal`, `SlideVertical`, or `Fade`).
+    #[must_use]
+    pub const fn transition(mut self, transition: PageTransition) -> Self {
+        self.transition.set_kind(transition);
+        self
     }
 
     fn ensure_page(&mut self, route: R) -> &mut Page {
@@ -223,6 +233,7 @@ impl<State, R: Copy + PartialEq, Page, const DEPTH: usize> LazyRouter<State, R, 
                         }
                     }
                 }
+                self.transition.trigger(depth >= prev_depth);
                 self.last_depth = depth;
             }
         }
@@ -279,8 +290,32 @@ where
     ) -> Result<(), Ren::Error> {
         let (route, depth) = (self.route_fn)(state);
         let focus_base = ctx.focus_cursor;
-        let page = self.sync_and_ensure_page(state, route, depth, focus_base, ctx.focus);
-        page.render(state, rect, ctx)
+        let (draw_rect, fade_alpha) = {
+            let _ = self.sync_and_ensure_page(state, route, depth, focus_base, ctx.focus);
+            self.transition.transform(rect)
+        };
+        let clipped = if draw_rect != rect {
+            ctx.renderer.push_clip(rect)
+        } else {
+            false
+        };
+        let faded = if let Some(a) = fade_alpha {
+            ctx.renderer.push_opacity(a)
+        } else {
+            false
+        };
+        let res = if let Some(page) = self.active_page.as_mut() {
+            page.render(state, draw_rect, ctx)
+        } else {
+            Ok(())
+        };
+        if faded {
+            ctx.renderer.pop_opacity();
+        }
+        if clipped {
+            ctx.renderer.pop_clip();
+        }
+        res
     }
 
     fn handle_event(
@@ -305,9 +340,9 @@ where
     }
 
     fn tick(&mut self, dt_ms: u32) -> bool {
-        self.active_page
-            .as_mut()
-            .is_some_and(|p| p.tick(dt_ms))
+        let t = self.transition.tick(dt_ms);
+        let p = self.active_page.as_mut().is_some_and(|p| p.tick(dt_ms));
+        t || p
     }
 
     fn render_overlay<Ren: Renderer>(

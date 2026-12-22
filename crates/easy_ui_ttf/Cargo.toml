@@ -3,6 +3,10 @@ name = "easy_ui_ttf"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
 description = "Direct TTF/OTF/TTC anti-aliased FontProvider for easy_ui (no_std + alloc, based on fontdue)"
 
 [dependencies]

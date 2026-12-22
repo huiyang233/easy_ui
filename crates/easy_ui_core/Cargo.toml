@@ -3,6 +3,10 @@ name = "easy_ui_core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
 description = "Zero-dependency, no_std, zero-copy, zero-unsafe embedded UI core"
 
 [features]

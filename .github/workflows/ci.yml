@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  workspace:
+    name: Workspace Clippy & Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy (strict -D warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Workspace tests (default)
+        run: cargo test --workspace
+      - name: Core tests (fast-shapes)
+        run: cargo test -p easy_ui_core --features fast-shapes
+
+  embedded-stm32f407:
+    name: Embedded no_std Check (STM32F407 Cortex-M4F)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: thumbv7em-none-eabihf
+      - uses: Swatinem/rust-cache@v2
+      - name: Build no_std core & backends for Cortex-M4F
+        run: |
+          cargo check --target thumbv7em-none-eabihf -p easy_ui_core -p easy_ui_soft -p easy_ui_eg -p easy_ui_stm32_dma2d
+          cargo check --target thumbv7em-none-eabihf -p easy_ui_core --features fast-shapes
+      - name: Build STM32F407 Spark V1 Embassy firmware
+        working-directory: examples/stm32f407_spark
+        run: cargo build --release

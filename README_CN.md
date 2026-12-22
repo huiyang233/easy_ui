@@ -103,10 +103,28 @@ let router = LazyRouter::<DeviceState, Route, ActivePage, 8>::new(
 
 | 分类 | 组件 |
 | :--- | :--- |
-| **布局与容器** | `Column`、`Row`、`Flex`、`Container`、`Divider`、`Tabs`、`Carousel`、`Modal`、`ToastOverlay` |
-| **展示与媒体** | `Label`（`Clip` / `Ellipsis` / `Wrap` / `Marquee`）、`DynamicLabel`、`Image`、`DynamicImage`、`ProgressBar`、`RingGauge`、`Canvas` |
+| **布局与容器** | `Column`、`Row`、`Flex`、`Container`、`Divider`、`Tabs`、`TabView`、`BottomNav`、`BottomNavView`、`Carousel`、`Modal`、`ToastOverlay` |
+| **展示与媒体** | `Label`（`Clip` / `Ellipsis` / `Wrap` / `Marquee`）、`DynamicLabel`、`Image`、`DynamicImage`、`ProgressBar`、`RingGauge`、`Chart`、`Sparkline`、`Spinner`、`Canvas` |
 | **输入与表单** | `Button`、`Switch`、`Slider`、`Checkbox`、`Radio`、`Select`（悬浮下拉框）、`TextInput`、`VirtualKeyboard`（全键盘/纯数字软键盘） |
-| **数据与导航** | `ListView`、`CustomListView`（自定义行绘制虚拟列表）、`Router`、`LazyRouter`、`NavStack`、`PerfOverlay`（FPS / CPU / 内存浮层） |
+| **数据与导航** | `ListView`、`CustomListView`（自定义行绘制虚拟列表）、`Router`、`LazyRouter`（支持 `PageTransition` 切页过渡动画）、`NavStack`、`PerfOverlay`（FPS / CPU / 内存浮层） |
+
+---
+
+## 真机性能实测（STM32F407ZGT6 @ 168 MHz）
+
+实测平台：**RT-Thread 星火一号（STM32F407ZGT6，240×240 ST7789V3 FSMC 8080 并口屏）**，运行全异步 `embassy-stm32 0.6` + 4 个并发异步任务（[examples/stm32f407_spark](./examples/stm32f407_spark)）：
+
+| 实测指标 | 实测数据 | 说明 |
+| :--- | :--- | :--- |
+| **Flash 占用** | **160.8 KB** / 1024 KB（`15.7%`） | 含全套 Embassy 异步框架 + 4 页仪表盘 + `defmt` + SVG + 4-bit `.euf` 抗锯齿字库 |
+| **UI + 异步任务 RAM** | **6.85 KB** | 零堆分配（`0 alloc`）、零内存碎片 |
+| **帧缓冲 RAM** | `112.5 KB`（全屏）或 **`14.4 KB`**（`Rgb565StripFramebuffer` 1/8 条带缓冲） | 兼顾大屏高帧率与 32–64 KB 小内存芯片 |
+| **常规压测帧率（5 球 + 12 动态柱）** | **45 FPS**（256 级 SDF 抗锯齿）/ **50 FPS**（`fast-shapes`） | 纯 CPU 软渲 + FSMC 刷屏 |
+| **重度压测帧率（12 球 + 11 线 + 12 柱）** | **20 FPS**（256 级 SDF 抗锯齿）/ **40 FPS**（`fast-shapes`） | 窄带 SDF / 纯整数 Bresenham |
+
+<p align="center">
+  <img src="./docs/assets/stm32f407_spark_live.jpg" width="320" alt="Easy UI 在星火一号 STM32F407 真机 50 FPS 实拍" />
+</p>
 
 ---
 
@@ -115,7 +133,7 @@ let router = LazyRouter::<DeviceState, Route, ActivePage, 8>::new(
 | Crate / 目录 | 说明 | `no_std` |
 | :--- | :--- | :---: |
 | [`crates/easy_ui_core`](./crates/easy_ui_core) | 零依赖核心库：全套组件、Flex/绝对布局、SDF 渲染器、脏矩形、主题、手势、动画与多页路由 | 支持 |
-| [`crates/easy_ui_soft`](./crates/easy_ui_soft) | 软件帧缓冲后端（`Rgb32Framebuffer` / `Rgb565Framebuffer`），自带像素级脏矩形追踪 | 支持 |
+| [`crates/easy_ui_soft`](./crates/easy_ui_soft) | 软件帧缓冲后端（`Rgb32Framebuffer` / `Rgb565Framebuffer` / 省内存条带缓冲 `Rgb565StripFramebuffer`），自带脏矩形追踪 | 支持 |
 | [`crates/easy_ui_eg`](./crates/easy_ui_eg) | `embedded-graphics-core` `DrawTarget` 适配器（兼容 `mipidsi` / `st7789` / `ili9341` / `ssd1306`） | 支持 |
 | [`crates/easy_ui_stm32_dma2d`](./crates/easy_ui_stm32_dma2d) | 安全（`0 unsafe`）STM32 DMA2D（Chrom-ART）硬件 2D 加速适配器（R2M 填充 + M2M_BLEND 混色） | 支持 |
 | [`crates/easy_ui_wgpu`](./crates/easy_ui_wgpu) | `wgpu` GPU 硬件渲染后端，支持脏行增量纹理上传 | `std` |

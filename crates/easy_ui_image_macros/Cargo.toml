@@ -3,6 +3,10 @@ name = "easy_ui_image_macros"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
 description = "Compile-time PNG/JPG/BMP/SVG image baking proc-macro for easy_ui_image"
 
 [lib]
