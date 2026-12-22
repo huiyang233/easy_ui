@@ -50,7 +50,7 @@ const WIFI_ICON: ImageData<'static> = image!(
     format = alpha8,
     size = (16, 16)
 );
-const UI_FONT_BYTES: &[u8] = include_bytes!("../assets/ui_13.euf");
+const UI_FONT_BYTES: &[u8] = include_bytes!("../assets/ui_14.euf");
 
 enum SparkFont {
     Euf(EufFont<'static>),
@@ -111,6 +111,7 @@ static FRAMEBUFFER: StaticCell<[u16; (LCD_WIDTH as usize) * (LCD_HEIGHT as usize
 #[derive(Clone, Copy, Debug)]
 enum Msg {
     ToggleTheme,
+    ToggleLang,
     TriggerAsyncSync,
 }
 
@@ -128,6 +129,7 @@ const BALL_COUNT: usize = 12;
 
 struct DashboardState {
     dark_mode: bool,
+    zh_cn: bool,
     active_tab: usize,
     wifi_enabled: bool,
     backlight: i32,
@@ -151,6 +153,7 @@ impl DashboardState {
     const fn new() -> Self {
         Self {
             dark_mode: true,
+            zh_cn: true,
             active_tab: 0,
             wifi_enabled: true,
             backlight: 72,
@@ -234,15 +237,27 @@ fn build_header() -> impl Widget<DashboardState, Msg> {
         .children((
             Row::new().gap(4.px()).cross_align(CrossAlign::Center).children((
                 Image::new(WIFI_ICON).tint(ColorToken::Primary),
-                Label::new("Easy UI").text_token(ColorToken::Text),
+                DynamicLabel::new(|s: &DashboardState| {
+                    if s.zh_cn { "星火仪表盘" } else { "Easy UI" }
+                })
+                .text_token(ColorToken::Text),
             )),
-            Button::new("Theme")
-                .bg(ColorToken::Surface)
-                .text_token(ColorToken::Text)
-                .border(1, ColorToken::Border)
-                .radius(6)
-                .padding(Edges::xy(6, 3))
-                .on_click(Msg::ToggleTheme),
+            Row::new().gap(4.px()).children((
+                Button::new("中/EN")
+                    .bg(ColorToken::Surface)
+                    .text_token(ColorToken::Primary)
+                    .border(1, ColorToken::Border)
+                    .radius(6)
+                    .padding(Edges::xy(5, 3))
+                    .on_click(Msg::ToggleLang),
+                Button::new("换肤")
+                    .bg(ColorToken::Surface)
+                    .text_token(ColorToken::Text)
+                    .border(1, ColorToken::Border)
+                    .radius(6)
+                    .padding(Edges::xy(5, 3))
+                    .on_click(Msg::ToggleTheme),
+            )),
         ))
 }
 
@@ -284,10 +299,16 @@ fn build_overview_tab() -> impl Widget<DashboardState, Msg> {
                 .cross_align(CrossAlign::Stretch)
                 .children((
                     Switch::new(|s: &DashboardState| s.wifi_enabled)
-                        .label("Async Telemetry")
+                        .label("异步遥测 / Telemetry")
                         .on_toggle_state(|s, v| {
                             s.wifi_enabled = v;
-                            s.toasts.info(if v { "Stream ON" } else { "Stream OFF" });
+                            s.toasts.info(if s.zh_cn {
+                                if v { "异步遥测已开启" } else { "异步遥测已暂停" }
+                            } else if v {
+                                "Stream ON"
+                            } else {
+                                "Stream OFF"
+                            });
                         }),
                     Slider::new(|s: &DashboardState| s.backlight, 0, 100)
                         .step(10)
@@ -297,9 +318,18 @@ fn build_overview_tab() -> impl Widget<DashboardState, Msg> {
                     Sparkline::new(|s: &DashboardState| &s.cpu_history)
                         .range(0, 100)
                         .color(Color::rgb(59, 130, 246))
-                        .height(26.px()),
+                        .fill_area(false)
+                        .height(24.px()),
                 )),
-            Button::new("Async Sync Now")
+            DynamicLabel::new(|s: &DashboardState| {
+                if s.zh_cn {
+                    "当前语言：简体中文（STHeiti 14px）"
+                } else {
+                    "Lang: English (STHeiti 14px)"
+                }
+            })
+            .text_token(ColorToken::TextMuted),
+            Button::new("立即异步同步 / Sync")
                 .radius(6)
                 .padding(Edges::xy(10, 5))
                 .on_click(Msg::TriggerAsyncSync),
@@ -661,8 +691,21 @@ async fn main(spawner: Spawner) {
                                 app.set_theme(Theme::light());
                             }
                         }
+                        Msg::ToggleLang => {
+                            state.zh_cn = !state.zh_cn;
+                            state.toasts.info(if state.zh_cn {
+                                "已切换：简体中文"
+                            } else {
+                                "Switched: English"
+                            });
+                            app.mark_dirty();
+                        }
                         Msg::TriggerAsyncSync => {
-                            state.toasts.info("Syncing async...");
+                            state.toasts.info(if state.zh_cn {
+                                "正在异步同步..."
+                            } else {
+                                "Syncing async..."
+                            });
                             SYNC_SIGNAL.signal(());
                         }
                     }
@@ -707,8 +750,21 @@ async fn main(spawner: Spawner) {
                                 app.set_theme(Theme::light());
                             }
                         }
+                        Msg::ToggleLang => {
+                            state.zh_cn = !state.zh_cn;
+                            state.toasts.info(if state.zh_cn {
+                                "已切换：简体中文"
+                            } else {
+                                "Switched: English"
+                            });
+                            app.mark_dirty();
+                        }
                         Msg::TriggerAsyncSync => {
-                            state.toasts.info("Syncing async...");
+                            state.toasts.info(if state.zh_cn {
+                                "正在异步同步..."
+                            } else {
+                                "Syncing async..."
+                            });
                             app.mark_dirty();
                             SYNC_SIGNAL.signal(());
                         }
@@ -722,7 +778,11 @@ async fn main(spawner: Spawner) {
                     state.battery_pct = sample.battery_pct;
                     state.push_cpu_sample(sample.cpu_pct);
                     if sample.manual {
-                        state.toasts.success("Async sync OK!");
+                        state.toasts.success(if state.zh_cn {
+                            "异步同步完成！"
+                        } else {
+                            "Async sync OK!"
+                        });
                     }
                     app.mark_dirty();
                 }
@@ -741,8 +801,21 @@ async fn main(spawner: Spawner) {
                                 app.set_theme(Theme::light());
                             }
                         }
+                        Msg::ToggleLang => {
+                            state.zh_cn = !state.zh_cn;
+                            state.toasts.info(if state.zh_cn {
+                                "已切换：简体中文"
+                            } else {
+                                "Switched: English"
+                            });
+                            app.mark_dirty();
+                        }
                         Msg::TriggerAsyncSync => {
-                            state.toasts.info("Syncing async...");
+                            state.toasts.info(if state.zh_cn {
+                                "正在异步同步..."
+                            } else {
+                                "Syncing async..."
+                            });
                             app.mark_dirty();
                             SYNC_SIGNAL.signal(());
                         }

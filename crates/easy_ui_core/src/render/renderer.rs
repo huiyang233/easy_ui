@@ -455,7 +455,7 @@ pub trait Renderer {
         }
     }
 
-    /// Draws a 4-bit anti-aliased grayscale glyph (for baked offline TTF fonts, multiplying by the color's alpha).
+    /// Draws a 4-bit anti-aliased grayscale glyph (fast-paths fully opaque core pixels to `draw_pixel`).
     fn draw_grayscale_glyph(
         &mut self,
         origin: Point,
@@ -467,14 +467,18 @@ pub trait Renderer {
             return Ok(());
         }
         for y in 0..glyph.height {
+            let py = origin.y.saturating_add(i32::from(y));
             for x in 0..glyph.width {
-                let alpha = mul_alpha(glyph.alpha_at(x, y), color_alpha);
-                if alpha > 0 {
-                    self.blend_pixel(
-                        origin.offset(i32::from(x), i32::from(y)),
-                        color,
-                        alpha,
-                    )?;
+                let raw = glyph.alpha_at(x, y);
+                if raw == 0 {
+                    continue;
+                }
+                let alpha = mul_alpha(raw, color_alpha);
+                let pt = Point::new(origin.x.saturating_add(i32::from(x)), py);
+                if alpha == 255 {
+                    self.draw_pixel(pt, color)?;
+                } else if alpha > 0 {
+                    self.blend_pixel(pt, color, alpha)?;
                 }
             }
         }
