@@ -177,8 +177,16 @@ where
             FlexDirection::Column => (metrics.max_cross, main),
             FlexDirection::Row => (main, metrics.max_cross),
         };
-        let content_w = raw_w.saturating_add(self.style.padding.horizontal());
-        let content_h = raw_h.saturating_add(self.style.padding.vertical());
+        let mut content_w = raw_w.saturating_add(self.style.padding.horizontal());
+        let mut content_h = raw_h.saturating_add(self.style.padding.vertical());
+        if let Some(axis) = self.style.overflow.axis() {
+            if matches!(axis, crate::style::Axis::Horizontal | crate::style::Axis::Both) {
+                content_w = content_w.min(available.width);
+            }
+            if matches!(axis, crate::style::Axis::Vertical | crate::style::Axis::Both) {
+                content_h = content_h.min(available.height);
+            }
+        }
         Size::new(
             self.style.width.resolve(available.width).unwrap_or(content_w),
             self.style.height.resolve(available.height).unwrap_or(content_h),

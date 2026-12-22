@@ -1603,3 +1603,52 @@ fn test_bottom_nav_standalone_and_bottom_nav_view() {
     );
     assert_eq!(standalone_tab, 1);
 }
+
+#[test]
+fn test_tab_view_flex_grow_enables_vertical_scroll_into_view() {
+    struct ScrollState {
+        tab: usize,
+    }
+    let mut state = ScrollState { tab: 0 };
+
+    let content = Column::new()
+        .overflow(Overflow::Auto(Axis::Vertical))
+        .gap(8.px())
+        .children((
+            Button::<ScrollState, ()>::new("TopBtn").height(80.px()),
+            Button::<ScrollState, ()>::new("MidBtn").height(80.px()),
+            Button::<ScrollState, ()>::new("BottomBtn").height(80.px()),
+        ));
+
+    let root = Column::new()
+        .padding(Edges::all(6))
+        .gap(6.px())
+        .cross_align(CrossAlign::Stretch)
+        .children((
+            Label::new("Header").height(20.px()),
+            TabView::new(|s: &ScrollState| s.tab)
+                .height(0.px())
+                .flex_grow(1)
+                .tab("Home", content),
+        ));
+
+    let mut app = App::new(root, Theme::dark());
+    let mut renderer = MockRenderer::new(240, 200);
+    let mapper = DefaultInputMapper;
+
+    // Render initial frame (viewport for content is ~140px < 256px total -> scrollable)
+    assert!(app.render(&state, &mut renderer).is_ok());
+
+    // Move focus: slot 0 (TabView bar) -> slot 1 (TopBtn) -> slot 2 (MidBtn) -> slot 3 (BottomBtn)
+    let next = RawInput::Encoder {
+        delta: 1,
+        pressed: false,
+    };
+    let _ = app.handle_raw_input(&mut state, next, &mapper);
+    let _ = app.handle_raw_input(&mut state, next, &mapper);
+    let _ = app.handle_raw_input(&mut state, next, &mapper);
+
+    // Rendering with focus on BottomBtn must trigger smooth scroll-into-view animation!
+    assert!(app.render(&state, &mut renderer).is_ok());
+    assert!(app.tick(16));
+}

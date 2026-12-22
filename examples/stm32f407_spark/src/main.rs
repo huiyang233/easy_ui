@@ -407,6 +407,8 @@ fn build_bench_tab() -> impl Widget<DashboardState, Msg> {
 
 fn build_root() -> impl Widget<DashboardState, Msg> {
     let tabs = TabView::new(|s: &DashboardState| s.active_tab)
+        .height(0.px())
+        .flex_grow(1)
         .gap(6)
         .on_change_state(|s, idx| s.active_tab = idx)
         .tab("Home", build_overview_tab())
