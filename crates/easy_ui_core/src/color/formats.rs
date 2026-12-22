@@ -176,7 +176,7 @@ impl Rgb565 {
         (self.0 & 0x1F) as u8
     }
 
-    /// Pure integer alpha blending directly in 16-bit RGB565 (for RGB565 framebuffer backends).
+    /// Pure integer alpha blending directly in 16-bit RGB565 (zero-division bitshift rounding for maximum MCU throughput).
     #[must_use]
     pub const fn blend(bg: Self, fg: Self, alpha: u8) -> Self {
         if alpha == 0 {
@@ -185,11 +185,14 @@ impl Rgb565 {
         if alpha == 255 {
             return fg;
         }
-        let a = alpha as u16;
-        let inv = 255u16.saturating_sub(a);
-        let r = (fg.r5() as u16 * a + bg.r5() as u16 * inv + 127) / 255;
-        let g = (fg.g6() as u16 * a + bg.g6() as u16 * inv + 127) / 255;
-        let b = (fg.b5() as u16 * a + bg.b5() as u16 * inv + 127) / 255;
+        let a = alpha as u32;
+        let inv = 255u32.saturating_sub(a);
+        let rv = (fg.r5() as u32) * a + (bg.r5() as u32) * inv + 128;
+        let gv = (fg.g6() as u32) * a + (bg.g6() as u32) * inv + 128;
+        let bv = (fg.b5() as u32) * a + (bg.b5() as u32) * inv + 128;
+        let r = ((rv + (rv >> 8)) >> 8) as u16;
+        let g = ((gv + (gv >> 8)) >> 8) as u16;
+        let b = ((bv + (bv >> 8)) >> 8) as u16;
         let r = if r > 31 { 31 } else { r };
         let g = if g > 63 { 63 } else { g };
         let b = if b > 31 { 31 } else { b };

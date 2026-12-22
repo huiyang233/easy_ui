@@ -455,7 +455,8 @@ pub trait Renderer {
         }
     }
 
-    /// Draws a 4-bit anti-aliased grayscale glyph (fast-paths fully opaque core pixels to `draw_pixel`).
+    /// Draws a 4-bit anti-aliased grayscale glyph (byte-at-a-time nibble unpacking, skipping zero pairs
+    /// and fast-pathing opaque core pixels to `draw_pixel`).
     fn draw_grayscale_glyph(
         &mut self,
         origin: Point,
@@ -463,22 +464,65 @@ pub trait Renderer {
         color: Color,
     ) -> Result<(), Self::Error> {
         let color_alpha = color.alpha();
-        if color_alpha == 0 {
+        let w = usize::from(glyph.width);
+        let h = usize::from(glyph.height);
+        if color_alpha == 0 || w == 0 || h == 0 {
             return Ok(());
         }
-        for y in 0..glyph.height {
-            let py = origin.y.saturating_add(i32::from(y));
-            for x in 0..glyph.width {
-                let raw = glyph.alpha_at(x, y);
-                if raw == 0 {
-                    continue;
+        let mut x = 0usize;
+        let mut y = 0usize;
+        for &byte in glyph.data {
+            if byte == 0 {
+                x = x.saturating_add(2);
+                while x >= w {
+                    x = x.saturating_sub(w);
+                    y = y.saturating_add(1);
                 }
-                let alpha = mul_alpha(raw, color_alpha);
-                let pt = Point::new(origin.x.saturating_add(i32::from(x)), py);
+                if y >= h {
+                    break;
+                }
+                continue;
+            }
+            let hi = (byte >> 4) & 0x0F;
+            if hi != 0 {
+                let pt = Point::new(
+                    origin.x.saturating_add(x as i32),
+                    origin.y.saturating_add(y as i32),
+                );
+                let alpha = mul_alpha(hi.saturating_mul(17), color_alpha);
                 if alpha == 255 {
                     self.draw_pixel(pt, color)?;
                 } else if alpha > 0 {
                     self.blend_pixel(pt, color, alpha)?;
+                }
+            }
+            x = x.saturating_add(1);
+            if x >= w {
+                x = 0;
+                y = y.saturating_add(1);
+                if y >= h {
+                    break;
+                }
+            }
+            let lo = byte & 0x0F;
+            if lo != 0 {
+                let pt = Point::new(
+                    origin.x.saturating_add(x as i32),
+                    origin.y.saturating_add(y as i32),
+                );
+                let alpha = mul_alpha(lo.saturating_mul(17), color_alpha);
+                if alpha == 255 {
+                    self.draw_pixel(pt, color)?;
+                } else if alpha > 0 {
+                    self.blend_pixel(pt, color, alpha)?;
+                }
+            }
+            x = x.saturating_add(1);
+            if x >= w {
+                x = 0;
+                y = y.saturating_add(1);
+                if y >= h {
+                    break;
                 }
             }
         }

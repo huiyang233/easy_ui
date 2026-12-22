@@ -66,8 +66,6 @@ const NODES: &[&str] = &[
 pub enum Msg {
     /// Toggle between dark and light theme.
     ToggleTheme,
-    /// Toggle between Simplified Chinese and English UI text.
-    ToggleLang,
     /// Trigger an async background telemetry sync.
     TriggerAsyncSync,
 }
@@ -87,7 +85,6 @@ const BALL_COUNT: usize = 12;
 /// Application state shared between hardware tasks / desktop simulator and the UI tree.
 pub struct DashboardState {
     pub dark_mode: bool,
-    pub zh_cn: bool,
     pub active_tab: usize,
     pub wifi_enabled: bool,
     pub backlight: i32,
@@ -113,7 +110,6 @@ impl DashboardState {
     pub const fn new() -> Self {
         Self {
             dark_mode: true,
-            zh_cn: true,
             active_tab: 0,
             wifi_enabled: true,
             backlight: 72,
@@ -199,27 +195,15 @@ fn build_header(wifi_icon: ImageData<'static>) -> impl Widget<DashboardState, Ms
         .children((
             Row::new().gap(4.px()).cross_align(CrossAlign::Center).children((
                 Image::new(wifi_icon).tint(ColorToken::Primary),
-                DynamicLabel::new(|s: &DashboardState| {
-                    if s.zh_cn { "星火仪表盘" } else { "Easy UI" }
-                })
-                .text_token(ColorToken::Text),
+                Label::new("星火仪表盘").text_token(ColorToken::Text),
             )),
-            Row::new().gap(4.px()).children((
-                Button::new("中/EN")
-                    .bg(ColorToken::Surface)
-                    .text_token(ColorToken::Primary)
-                    .border(1, ColorToken::Border)
-                    .radius(6)
-                    .padding(Edges::xy(5, 3))
-                    .on_click(Msg::ToggleLang),
-                Button::new("换肤")
-                    .bg(ColorToken::Surface)
-                    .text_token(ColorToken::Text)
-                    .border(1, ColorToken::Border)
-                    .radius(6)
-                    .padding(Edges::xy(5, 3))
-                    .on_click(Msg::ToggleTheme),
-            )),
+            Button::new("换肤")
+                .bg(ColorToken::Surface)
+                .text_token(ColorToken::Text)
+                .border(1, ColorToken::Border)
+                .radius(6)
+                .padding(Edges::xy(6, 3))
+                .on_click(Msg::ToggleTheme),
         ))
 }
 
@@ -261,16 +245,10 @@ fn build_overview_tab() -> impl Widget<DashboardState, Msg> {
                 .cross_align(CrossAlign::Stretch)
                 .children((
                     Switch::new(|s: &DashboardState| s.wifi_enabled)
-                        .label("异步遥测 / Telemetry")
+                        .label("异步遥测流")
                         .on_toggle_state(|s, v| {
                             s.wifi_enabled = v;
-                            s.toasts.info(if s.zh_cn {
-                                if v { "异步遥测已开启" } else { "异步遥测已暂停" }
-                            } else if v {
-                                "Stream ON"
-                            } else {
-                                "Stream OFF"
-                            });
+                            s.toasts.info(if v { "异步遥测已开启" } else { "异步遥测已暂停" });
                         }),
                     Slider::new(|s: &DashboardState| s.backlight, 0, 100)
                         .step(10)
@@ -283,15 +261,7 @@ fn build_overview_tab() -> impl Widget<DashboardState, Msg> {
                         .fill_area(false)
                         .height(24.px()),
                 )),
-            DynamicLabel::new(|s: &DashboardState| {
-                if s.zh_cn {
-                    "当前语言：简体中文（STHeiti 14px）"
-                } else {
-                    "Lang: English (STHeiti 14px)"
-                }
-            })
-            .text_token(ColorToken::TextMuted),
-            Button::new("立即异步同步 / Sync")
+            Button::new("立即异步同步")
                 .radius(6)
                 .padding(Edges::xy(10, 5))
                 .on_click(Msg::TriggerAsyncSync),

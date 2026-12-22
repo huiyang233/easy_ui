@@ -168,21 +168,8 @@ fn handle_msg<Root, F: FontProvider>(app: &mut App<Root, F>, state: &mut Dashboa
                 app.set_theme(Theme::light());
             }
         }
-        Msg::ToggleLang => {
-            state.zh_cn = !state.zh_cn;
-            state.toasts.info(if state.zh_cn {
-                "已切换：简体中文"
-            } else {
-                "Switched: English"
-            });
-            app.mark_dirty();
-        }
         Msg::TriggerAsyncSync => {
-            state.toasts.info(if state.zh_cn {
-                "正在异步同步..."
-            } else {
-                "Syncing async..."
-            });
+            state.toasts.info("正在异步同步...");
             app.mark_dirty();
             SYNC_SIGNAL.signal(());
         }
@@ -294,11 +281,7 @@ async fn main(spawner: Spawner) {
                     state.battery_pct = sample.battery_pct;
                     state.push_cpu_sample(sample.cpu_pct);
                     if sample.manual {
-                        state.toasts.success(if state.zh_cn {
-                            "异步同步完成！"
-                        } else {
-                            "Async sync OK!"
-                        });
+                        state.toasts.success("异步同步完成！");
                     }
                     app.mark_dirty();
                 }

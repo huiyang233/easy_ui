@@ -62,15 +62,6 @@ impl<Root: Widget<DashboardState, Msg>> SimRunner<Root> {
                     self.app.set_theme(Theme::light());
                 }
             }
-            Msg::ToggleLang => {
-                self.state.zh_cn = !self.state.zh_cn;
-                self.state.toasts.info(if self.state.zh_cn {
-                    "已切换：简体中文"
-                } else {
-                    "Switched: English"
-                });
-                self.app.mark_dirty();
-            }
             Msg::TriggerAsyncSync => {
                 self.push_telemetry(true);
             }
@@ -87,11 +78,7 @@ impl<Root: Widget<DashboardState, Msg>> SimRunner<Root> {
         self.state.battery_pct = bat;
         self.state.push_cpu_sample(cpu);
         if manual {
-            self.state.toasts.success(if self.state.zh_cn {
-                "异步同步完成！"
-            } else {
-                "Async sync OK!"
-            });
+            self.state.toasts.success("异步同步完成！");
         }
         self.app.mark_dirty();
     }
