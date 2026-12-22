@@ -1,0 +1,323 @@
+//! Memory-saving `LazyRouter` + `define_pages!` macro (keeps only the active page in RAM: memory = `max(page)`, zero heap allocation).
+
+use crate::geometry::{Rect, Size};
+use crate::input::UiEvent;
+use crate::layout::{EventCtx, LayoutCtx, RenderCtx};
+use crate::render::Renderer;
+use crate::style::{Style, Styled};
+use crate::widget::Widget;
+
+/// Defines a memory-saving `enum` page container in one call and automatically implements `Widget<State, Msg>` (zero dependencies, zero heap allocation).
+///
+/// When paired with [`LazyRouter`], only the single active page stays in memory, so RAM usage is `max(page sizes)` rather than their sum.
+///
+/// # Example
+/// ```ignore
+/// define_pages!(ActivePage<AppState, Msg> {
+///     Home(HomePage),
+///     Settings(SettingsPage),
+/// });
+/// ```
+#[macro_export]
+macro_rules! define_pages {
+    ($vis:vis $name:ident < $state:ty, $msg:ty > { $($variant:ident ( $ty:ty )),+ $(,)? }) => {
+        $vis enum $name {
+            $($variant($ty),)+
+        }
+
+        impl $crate::widget::Widget<$state, $msg> for $name {
+            fn widget_style(&self) -> &$crate::style::Style {
+                match self {
+                    $(Self::$variant(p) => p.widget_style(),)+
+                }
+            }
+
+            fn measure(
+                &self,
+                state: &$state,
+                available: $crate::geometry::Size,
+                ctx: &$crate::layout::LayoutCtx<'_>,
+            ) -> $crate::geometry::Size {
+                match self {
+                    $(Self::$variant(p) => p.measure(state, available, ctx),)+
+                }
+            }
+
+            fn focus_count(&self, state: &$state) -> usize {
+                match self {
+                    $(Self::$variant(p) => p.focus_count(state),)+
+                }
+            }
+
+            fn render<R: $crate::render::Renderer>(
+                &mut self,
+                state: &$state,
+                rect: $crate::geometry::Rect,
+                ctx: &mut $crate::layout::RenderCtx<'_, '_, R>,
+            ) -> Result<(), R::Error> {
+                match self {
+                    $(Self::$variant(p) => p.render(state, rect, ctx),)+
+                }
+            }
+
+            fn handle_event(
+                &mut self,
+                state: &mut $state,
+                rect: $crate::geometry::Rect,
+                event: $crate::input::UiEvent,
+                ctx: &mut $crate::layout::EventCtx<'_>,
+            ) -> Option<$msg> {
+                match self {
+                    $(Self::$variant(p) => p.handle_event(state, rect, event, ctx),)+
+                }
+            }
+
+            fn tick(&mut self, dt_ms: u32) -> bool {
+                match self {
+                    $(Self::$variant(p) => p.tick(dt_ms),)+
+                }
+            }
+
+            fn render_overlay<R: $crate::render::Renderer>(
+                &mut self,
+                state: &$state,
+                rect: $crate::geometry::Rect,
+                ctx: &mut $crate::layout::RenderCtx<'_, '_, R>,
+            ) -> Result<(), R::Error> {
+                match self {
+                    $(Self::$variant(p) => p.render_overlay(state, rect, ctx),)+
+                }
+            }
+
+            fn handle_overlay_event(
+                &mut self,
+                state: &mut $state,
+                rect: $crate::geometry::Rect,
+                event: $crate::input::UiEvent,
+                ctx: &mut $crate::layout::EventCtx<'_>,
+            ) -> (bool, Option<$msg>) {
+                match self {
+                    $(Self::$variant(p) => p.handle_overlay_event(state, rect, event, ctx),)+
+                }
+            }
+        }
+    };
+}
+
+/// Memory-saving multi-page router that constructs the active page on demand (RAM usage is `max(page)`; automatically resets focus to 0 on `push` and restores focus on `pop`).
+///
+/// - Use the resident [`crate::nav::Router`] when there are few pages and you want to preserve per-page scroll/animation state;
+/// - Use `LazyRouter` with [`define_pages!`] when there are many pages (10–50) or RAM is tight,
+///   keeping only the active page in memory with zero heap allocation and zero fragmentation.
+pub struct LazyRouter<State, R: Copy + PartialEq, Page, const DEPTH: usize = 8> {
+    route_fn: fn(&State) -> (R, usize),
+    builder_fn: fn(R) -> Page,
+    active_route: Option<R>,
+    active_page: Option<Page>,
+    last_depth: usize,
+    focus_stack: [usize; DEPTH],
+    style: Style,
+}
+
+impl<State, R: Copy + PartialEq, Page, const DEPTH: usize> LazyRouter<State, R, Page, DEPTH> {
+    /// Creates an on-demand multi-page router (pass `|s: &State| s.nav.snapshot()` and a page builder function).
+    #[must_use]
+    pub const fn new(route_fn: fn(&State) -> (R, usize), builder_fn: fn(R) -> Page) -> Self {
+        Self {
+            route_fn,
+            builder_fn,
+            active_route: None,
+            active_page: None,
+            last_depth: 0,
+            focus_stack: [0; DEPTH],
+            style: Style::new(),
+        }
+    }
+
+    fn ensure_page(&mut self, route: R) -> &mut Page {
+        let needs_rebuild = match self.active_route {
+            Some(prev) => prev != route || self.active_page.is_none(),
+            None => true,
+        };
+        if needs_rebuild {
+            self.active_page = Some((self.builder_fn)(route));
+            self.active_route = Some(route);
+        }
+        self.active_page.get_or_insert_with(|| (self.builder_fn)(route))
+    }
+
+    /// Syncs route changes: rebuilds the target page on demand, updates focus count, then resets focus to 0 on push or restores it on pop based on stack depth.
+    fn sync_and_ensure_page<Msg>(
+        &mut self,
+        state: &State,
+        route: R,
+        depth: usize,
+        focus: &mut crate::input::FocusManager,
+    ) -> &mut Page
+    where
+        Page: Widget<State, Msg>,
+    {
+        let prev_route = self.active_route;
+        let prev_depth = self.last_depth;
+        let prev_focus = focus.current();
+
+        let needs_rebuild = match prev_route {
+            Some(prev) => prev != route || self.active_page.is_none(),
+            None => true,
+        };
+        if needs_rebuild {
+            self.active_page = Some((self.builder_fn)(route));
+            self.active_route = Some(route);
+        }
+
+        let total = self
+            .active_page
+            .as_ref()
+            .map_or(0, |p| p.focus_count(state));
+        focus.set_total(total);
+
+        match prev_route {
+            None => {
+                self.last_depth = depth;
+                let idx = depth.saturating_sub(1);
+                if let Some(slot) = self.focus_stack.get_mut(idx) {
+                    *slot = focus.current();
+                }
+            }
+            Some(pr) if pr == route && prev_depth == depth => {
+                let idx = depth.saturating_sub(1);
+                if let Some(slot) = self.focus_stack.get_mut(idx) {
+                    *slot = focus.current();
+                }
+            }
+            Some(_) => {
+                focus.exit_edit();
+                if depth > prev_depth {
+                    let prev_idx = prev_depth.saturating_sub(1);
+                    if let Some(slot) = self.focus_stack.get_mut(prev_idx) {
+                        *slot = prev_focus;
+                    }
+                    focus.set_current(0);
+                    let cur_idx = depth.saturating_sub(1);
+                    if let Some(slot) = self.focus_stack.get_mut(cur_idx) {
+                        *slot = 0;
+                    }
+                } else if depth < prev_depth {
+                    let cur_idx = depth.saturating_sub(1);
+                    let restored = self.focus_stack.get(cur_idx).copied().unwrap_or(0);
+                    focus.set_current(restored);
+                } else {
+                    focus.set_current(0);
+                    let cur_idx = depth.saturating_sub(1);
+                    if let Some(slot) = self.focus_stack.get_mut(cur_idx) {
+                        *slot = 0;
+                    }
+                }
+                self.last_depth = depth;
+            }
+        }
+
+        self.active_page.get_or_insert_with(|| (self.builder_fn)(route))
+    }
+}
+
+impl<State, R: Copy + PartialEq, Page, const DEPTH: usize> Styled
+    for LazyRouter<State, R, Page, DEPTH>
+{
+    #[inline]
+    fn style_mut(&mut self) -> &mut Style {
+        &mut self.style
+    }
+
+    #[inline]
+    fn style_ref(&self) -> &Style {
+        &self.style
+    }
+}
+
+impl<State, Msg, R, Page, const DEPTH: usize> Widget<State, Msg>
+    for LazyRouter<State, R, Page, DEPTH>
+where
+    R: Copy + PartialEq,
+    Page: Widget<State, Msg>,
+{
+    fn widget_style(&self) -> &Style {
+        &self.style
+    }
+
+    fn measure(&self, state: &State, available: Size, ctx: &LayoutCtx<'_>) -> Size {
+        if let Some(page) = self.active_page.as_ref() {
+            page.measure(state, available, ctx)
+        } else {
+            available
+        }
+    }
+
+    fn focus_count(&self, state: &State) -> usize {
+        if let Some(page) = self.active_page.as_ref() {
+            page.focus_count(state)
+        } else {
+            0
+        }
+    }
+
+    fn render<Ren: Renderer>(
+        &mut self,
+        state: &State,
+        rect: Rect,
+        ctx: &mut RenderCtx<'_, '_, Ren>,
+    ) -> Result<(), Ren::Error> {
+        let (route, depth) = (self.route_fn)(state);
+        let page = self.sync_and_ensure_page(state, route, depth, ctx.focus);
+        page.render(state, rect, ctx)
+    }
+
+    fn handle_event(
+        &mut self,
+        state: &mut State,
+        rect: Rect,
+        event: UiEvent,
+        ctx: &mut EventCtx<'_>,
+    ) -> Option<Msg> {
+        let (route, depth) = (self.route_fn)(state);
+        let page = self.sync_and_ensure_page(state, route, depth, ctx.focus);
+        let msg = page.handle_event(state, rect, event, ctx);
+
+        // If the callback immediately modified the nav stack (push/pop), rebuild the target page and sync focus right away
+        let (after_route, after_depth) = (self.route_fn)(state);
+        if after_route != route || after_depth != depth {
+            let _ = self.sync_and_ensure_page(state, after_route, after_depth, ctx.focus);
+            ctx.changed = true;
+        }
+        msg
+    }
+
+    fn tick(&mut self, dt_ms: u32) -> bool {
+        self.active_page
+            .as_mut()
+            .is_some_and(|p| p.tick(dt_ms))
+    }
+
+    fn render_overlay<Ren: Renderer>(
+        &mut self,
+        state: &State,
+        rect: Rect,
+        ctx: &mut RenderCtx<'_, '_, Ren>,
+    ) -> Result<(), Ren::Error> {
+        let (route, _) = (self.route_fn)(state);
+        let page = self.ensure_page(route);
+        page.render_overlay(state, rect, ctx)
+    }
+
+    fn handle_overlay_event(
+        &mut self,
+        state: &mut State,
+        rect: Rect,
+        event: UiEvent,
+        ctx: &mut EventCtx<'_>,
+    ) -> (bool, Option<Msg>) {
+        let (route, _) = (self.route_fn)(state);
+        let page = self.ensure_page(route);
+        page.handle_overlay_event(state, rect, event, ctx)
+    }
+}

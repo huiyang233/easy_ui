@@ -1,0 +1,4 @@
+[wokwi]
+version = 1
+firmware = "target/riscv32imac-unknown-none-elf/release/easy_ui_wokwi_c6"
+elf = "target/riscv32imac-unknown-none-elf/release/easy_ui_wokwi_c6"

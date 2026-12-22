@@ -1,0 +1,186 @@
+//! `ProgressBar` widget (with smooth transition animation, customizable colors, and optional percentage text).
+
+use crate::anim::{Animated, Easing};
+use crate::geometry::{Point, Rect, Size};
+use crate::impl_styled;
+use crate::layout::{LayoutCtx, RenderCtx};
+use crate::render::Renderer;
+use crate::style::{FontId, Style};
+use crate::theme::{ColorToken, ColorValue};
+use crate::widget::traits::Widget;
+
+/// Horizontal progress bar widget (data-driven, with built-in smooth interpolation animation).
+pub struct ProgressBar<State> {
+    value_fn: fn(&State) -> u32,
+    max: u32,
+    show_percent: bool,
+    bar_color: Option<ColorValue>,
+    track_color: Option<ColorValue>,
+    anim_permille: Animated<u32>,
+    initialized: bool,
+    style: Style,
+}
+
+impl<State> ProgressBar<State> {
+    /// Create a progress bar widget (`value_fn` returns a current value within `0..=max`).
+    #[must_use]
+    pub const fn new(value_fn: fn(&State) -> u32, max: u32) -> Self {
+        Self {
+            value_fn,
+            max: if max == 0 { 100 } else { max },
+            show_percent: false,
+            bar_color: None,
+            track_color: None,
+            anim_permille: Animated::new(0, 200, Easing::EaseOutCubic),
+            initialized: false,
+            style: Style::new(),
+        }
+    }
+
+    /// Whether to display percentage text on the right (e.g., `75%`).
+    #[must_use]
+    pub const fn show_percent(mut self, enabled: bool) -> Self {
+        self.show_percent = enabled;
+        self
+    }
+
+    /// Customize the progress fill color.
+    #[must_use]
+    pub fn bar_color(mut self, color: impl Into<ColorValue>) -> Self {
+        self.bar_color = Some(color.into());
+        self
+    }
+
+    /// Customize the track background color.
+    #[must_use]
+    pub fn track_color(mut self, color: impl Into<ColorValue>) -> Self {
+        self.track_color = Some(color.into());
+        self
+    }
+}
+
+impl_styled!(ProgressBar<State>, style);
+
+impl<State, Msg> Widget<State, Msg> for ProgressBar<State> {
+    fn widget_style(&self) -> &Style {
+        &self.style
+    }
+
+    fn measure(&self, _state: &State, available: Size, ctx: &LayoutCtx<'_>) -> Size {
+        let default_h = if self.show_percent {
+            u32::from(ctx.fonts.line_height(FontId::SMALL)).max(14)
+        } else {
+            10
+        }
+        .saturating_add(self.style.padding.vertical());
+        Size::new(
+            self.style
+                .width
+                .resolve(available.width)
+                .unwrap_or(available.width),
+            self.style.height.resolve(available.height).unwrap_or(default_h),
+        )
+    }
+
+    fn render<R: Renderer>(
+        &mut self,
+        state: &State,
+        rect: Rect,
+        ctx: &mut RenderCtx<'_, '_, R>,
+    ) -> Result<(), R::Error> {
+        let val = (self.value_fn)(state).min(self.max);
+        let target = ((u64::from(val) * 1000) / u64::from(self.max.max(1))) as u32;
+        if !self.initialized {
+            self.anim_permille.snap(target);
+            self.initialized = true;
+        } else {
+            self.anim_permille.animate_to(target);
+        }
+
+        let content = rect.inset(self.style.padding);
+        let label_reserve = if self.show_percent { 38u32 } else { 0u32 };
+        let bar_w = content.size.width.saturating_sub(label_reserve);
+        let bar_h = if self.show_percent {
+            8u32.min(content.size.height)
+        } else {
+            content.size.height.max(4)
+        };
+        let bar_y = content
+            .top()
+            .saturating_add((content.size.height.saturating_sub(bar_h) / 2) as i32);
+        let track_rect = Rect::new(content.left(), bar_y, bar_w, bar_h);
+        let radius = if self.style.radius > 0 {
+            self.style.radius
+        } else {
+            (bar_h / 2) as u16
+        };
+
+        let track_c = self
+            .track_color
+            .map(|c| c.resolve(ctx.theme))
+            .unwrap_or_else(|| ctx.theme.color(ColorToken::Border));
+        let bar_c = self
+            .bar_color
+            .map(|c| c.resolve(ctx.theme))
+            .unwrap_or_else(|| ctx.theme.color(ColorToken::Primary));
+
+        ctx.renderer
+            .draw_rounded_rect(track_rect, radius, Some(track_c), None)?;
+
+        let fill_w = ((u64::from(bar_w) * u64::from(self.anim_permille.current())) / 1000) as u32;
+        if fill_w > 0 {
+            let fill_rect = Rect::new(track_rect.left(), track_rect.top(), fill_w, bar_h);
+            ctx.renderer
+                .draw_rounded_rect(fill_rect, radius, Some(bar_c), None)?;
+        }
+
+        if self.show_percent {
+            let pct = (self.anim_permille.current() / 10).min(100);
+            let mut buf = [0u8; 8];
+            let s = format_percent(pct, &mut buf);
+            let ts = ctx.measure_text(s, FontId::SMALL);
+            let tx = track_rect.right().saturating_add(6);
+            let ty = content
+                .top()
+                .saturating_add((content.size.height.saturating_sub(ts.height) / 2) as i32);
+            ctx.draw_text(
+                Point::new(tx, ty),
+                s,
+                FontId::SMALL,
+                ctx.theme.color(ColorToken::TextMuted),
+            )?;
+        }
+
+        Ok(())
+    }
+
+    fn tick(&mut self, dt_ms: u32) -> bool {
+        self.anim_permille.tick(dt_ms)
+    }
+}
+
+/// Integer-only formatting of `0..=100` into `"XX%"` (zero heap allocation, zero `core::fmt` overhead).
+pub(crate) fn format_percent(pct: u32, buf: &mut [u8; 8]) -> &str {
+    let pct = pct.min(100);
+    let mut len = 0usize;
+    let mut push = |b: u8| {
+        if let Some(slot) = buf.get_mut(len) {
+            *slot = b;
+            len = len.saturating_add(1);
+        }
+    };
+    if pct >= 100 {
+        push(b'1');
+        push(b'0');
+        push(b'0');
+    } else if pct >= 10 {
+        push(b'0' + (pct / 10) as u8);
+        push(b'0' + (pct % 10) as u8);
+    } else {
+        push(b'0' + pct as u8);
+    }
+    push(b'%');
+    buf.get(..len)
+        .and_then(|s| core::str::from_utf8(s).ok())
+        .unwrap_or("0%")
+}

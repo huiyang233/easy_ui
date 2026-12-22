@@ -1,0 +1,60 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/easy_ui_core",
+    "crates/easy_ui_soft",
+    "crates/easy_ui_eg",
+    "crates/easy_ui_stm32_dma2d",
+    "crates/easy_ui_wgpu",
+    "crates/easy_ui_image_macros",
+    "crates/easy_ui_image",
+    "crates/easy_ui_ttf",
+    "tools/easy_ui_fontgen",
+    "examples/simulator",
+    "examples/showcase",
+    "examples/multipage",
+    "examples/input_demo",
+    "examples/carousel_demo",
+    "examples/image_demo",
+    "examples/lazy_multipage",
+    "examples/smart_dashboard",
+]
+exclude = ["examples/wokwi_esp32c6"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+easy_ui_core = { path = "crates/easy_ui_core" }
+easy_ui_soft = { path = "crates/easy_ui_soft" }
+easy_ui_eg = { path = "crates/easy_ui_eg" }
+easy_ui_stm32_dma2d = { path = "crates/easy_ui_stm32_dma2d" }
+easy_ui_wgpu = { path = "crates/easy_ui_wgpu" }
+easy_ui_image_macros = { path = "crates/easy_ui_image_macros" }
+easy_ui_image = { path = "crates/easy_ui_image" }
+easy_ui_ttf = { path = "crates/easy_ui_ttf" }
+embedded-graphics-core = "0.4"
+fontdue = { version = "0.9", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
+proc-macro2 = "1"
+quote = "1"
+resvg = "0.45"
+softbuffer = "0.4"
+syn = { version = "2", features = ["full"] }
+tiny-skia = "0.11"
+wgpu = "24"
+winit = "0.30"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+todo = "deny"
+unimplemented = "deny"

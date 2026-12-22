@@ -1,0 +1,20 @@
+[package]
+name = "easy_ui_image_macros"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Compile-time PNG/JPG/BMP/SVG image baking proc-macro for easy_ui_image"
+
+[lib]
+proc-macro = true
+
+[dependencies]
+image.workspace = true
+proc-macro2.workspace = true
+quote.workspace = true
+resvg.workspace = true
+syn.workspace = true
+tiny-skia.workspace = true
+
+[lints]
+workspace = true

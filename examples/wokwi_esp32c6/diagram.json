@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "author": "Easy UI",
+  "editor": "wokwi",
+  "parts": [
+    {
+      "type": "board-esp32-c6-devkitc-1",
+      "id": "esp",
+      "top": 40,
+      "left": -170,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-ili9341",
+      "id": "lcd",
+      "top": -40,
+      "left": 110,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-ky-040",
+      "id": "enc",
+      "top": 270,
+      "left": -150,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-pushbutton",
+      "id": "btn_back",
+      "top": 330,
+      "left": -20,
+      "attrs": { "color": "blue", "label": "Back" }
+    }
+  ],
+  "connections": [
+    [ "esp:3V3", "lcd:VCC", "red", [ "v0" ] ],
+    [ "esp:3V3", "lcd:LED", "red", [ "v0" ] ],
+    [ "esp:GND.1", "lcd:GND", "black", [ "v0" ] ],
+    [ "esp:6", "lcd:SCK", "yellow", [ "v0" ] ],
+    [ "esp:7", "lcd:MOSI", "orange", [ "v0" ] ],
+    [ "esp:10", "lcd:CS", "green", [ "v0" ] ],
+    [ "esp:4", "lcd:D/C", "cyan", [ "v0" ] ],
+    [ "esp:5", "lcd:RST", "purple", [ "v0" ] ],
+
+    [ "esp:3V3", "enc:VCC", "red", [ "v0" ] ],
+    [ "esp:GND.1", "enc:GND", "black", [ "v0" ] ],
+    [ "esp:18", "enc:CLK", "blue", [ "v0" ] ],
+    [ "esp:19", "enc:DT", "green", [ "v0" ] ],
+    [ "esp:20", "enc:SW", "orange", [ "v0" ] ],
+
+    [ "esp:21", "btn_back:1.l", "violet", [ "v0" ] ],
+    [ "esp:GND.1", "btn_back:2.l", "black", [ "v0" ] ]
+  ],
+  "dependencies": {}
+}

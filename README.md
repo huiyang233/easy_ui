@@ -1,0 +1,185 @@
+<div align="center">
+
+# Easy UI
+
+**A modern, zero-unsafe, `#![no_std]` embedded UI framework written in pure Rust.**
+
+[![Rust 2024](https://img.shields.io/badge/rust-edition%202024-orange.svg)](https://www.rust-lang.org/)
+[![no_std](https://img.shields.io/badge/no__std-zero%20deps%20core-brightgreen.svg)](#architecture--workspace)
+[![unsafe](https://img.shields.io/badge/unsafe-0%25%20forbidden-blue.svg)](#why-easy-ui)
+[![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-lightgrey.svg)](#license)
+
+**English** | [简体中文](./README_CN.md)
+
+</div>
+
+---
+
+**Easy UI** is a strongly typed, zero-copy, panic-free UI framework built from the ground up for microcontrollers and resource-constrained embedded displays (ESP32, STM32, RP2040, nRF52, monochrome OLEDs, SPI TFTs), with a 1:1 physical-pixel desktop simulator for rapid iteration.
+
+## Live Preview
+
+All screenshots below are rendered directly by `easy_ui_core` + `easy_ui_soft` (1:1 physical pixels, pure-integer 256-level SDF anti-aliasing, zero GPU required):
+
+| Dark Dashboard (`Overview`) | Light Theme (`Devices & Forms`) | 3D-Style `Carousel` (`Modes`) |
+| :---: | :---: | :---: |
+| ![Dark Dashboard](./docs/assets/dashboard_dark.png) | ![Light Devices](./docs/assets/dashboard_light.png) | ![Carousel Modes](./docs/assets/dashboard_carousel.png) |
+
+> Run this exact UI live on your desktop: `cargo run -p easy_ui_smart_dashboard`
+
+---
+
+## Why Easy UI?
+
+- **Strict Embedded Safety**: `#![no_std]`, `#![forbid(unsafe_code)]`, and workspace-wide `#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]`. Saturating integer arithmetic throughout—no silent crashes on firmware.
+- **Zero-Dependency Core & Swappable Backends**: `easy_ui_core` has **zero external crate dependencies**. Implement just 3 primitives (`viewport`, `draw_pixel`, `fill_rect`, plus optional `blend_pixel`) to target any display driver, software framebuffer, `embedded-graphics`, STM32 DMA2D, or `wgpu`.
+- **256-Level Pure-Integer SDF Anti-Aliasing**: Rounded rectangles, circles, lines, and ring gauges use fixed-point Signed Distance Fields with 1/8 octant symmetry (zero floating-point math, zero color bleed). Need maximum speed on low-clock MCUs or 1-bit OLEDs? Enable `--features easy_ui_core/fast-shapes` for zero-`isqrt` rendering.
+- **Deterministic Memory & Zero Heap Fragmentation**:
+  - Static UI trees live cleanly on stack/static memory with compile-time type safety.
+  - **`LazyRouter` + `define_pages!`**: Multi-page apps only hold the active page in RAM (`size = max(page)` instead of `sum(pages)`), while `NavStack` preserves navigation history and focus restoration automatically.
+- **Dirty-Rectangle Partial Refresh**: Built-in `DirtyRegion<8>` and `App::render_dirty` minimize SPI/I2C bus transfers to only the pixels that changed.
+- **Display-Agnostic Unified `Color`**: Widgets, styles, and themes never carry color generics—write UI code once and deploy seamlessly across RGB888, RGB565, and 1-bit monochrome OLEDs.
+- **Unified Input & Gesture Engine**: First-class support for touchscreens, keyboards, 3-button rotary encoders, and hybrid setups, with a zero-alloc gesture recognizer (`Click`, `LongPress`, `LongPressRepeat`, `Drag`, `Swipe`, `Adjust`) and customizable focus rings (`FocusRingStyle`).
+- **Complete Font & Image Ecosystem**:
+  - Zero-copy `.euf` 4-bit anti-aliased bitmap fonts (`0 RAM`) baked via `easy_ui_fontgen` (auto-scans Rust source code for used glyphs, supports CJK presets).
+  - Optional `easy_ui_ttf` for runtime `.ttf` / `.ttc` rendering (`no_std + alloc`).
+  - `easy_ui_image`: Compile-time `image!("assets/icon.svg", format = auto, size = (32, 32))` proc-macro baking SVG/PNG/JPG/BMP directly into Flash, plus optional `no_std` zero-alloc BMP and runtime PNG/JPG decoders.
+
+---
+
+## Quick Example
+
+```rust
+use easy_ui_core::prelude::*;
+
+struct AppState {
+    wifi_on: bool,
+    brightness: i32,
+}
+
+fn build_ui() -> impl Widget<AppState, ()> {
+    Column::new()
+        .padding(Edges::all(14))
+        .gap(10.px())
+        .cross_align(CrossAlign::Stretch)
+        .children((
+            Label::new("Smart Controller")
+                .font(FontId::MEDIUM)
+                .text_token(ColorToken::Primary),
+            Switch::new(|s: &AppState| s.wifi_on)
+                .label("Wi-Fi Telemetry")
+                .on_toggle_state(|s, v| s.wifi_on = v),
+            Slider::new(|s: &AppState| s.brightness, 0, 100)
+                .step(5)
+                .on_change_state(|s, v| s.brightness = v),
+            ProgressBar::new(|s: &AppState| s.brightness.max(0) as u32, 100)
+                .show_percent(true),
+        ))
+}
+```
+
+### Memory-Optimized Multi-Page Routing (`LazyRouter`)
+
+```rust
+use easy_ui_core::define_pages;
+use easy_ui_core::prelude::*;
+
+define_pages!(ActivePage<DeviceState, Msg> {
+    Home(HomePage),
+    Network(NetworkPage),
+    Settings(SettingsPage),
+});
+
+// RAM usage = max(HomePage, NetworkPage, SettingsPage), not their sum!
+let router = LazyRouter::<DeviceState, Route, ActivePage, 8>::new(
+    |s| s.nav.snapshot(),
+    build_page,
+);
+```
+
+---
+
+## Built-in Widgets
+
+| Category | Widgets |
+| :--- | :--- |
+| **Layout & Containers** | `Column`, `Row`, `Flex`, `Container`, `Divider`, `Tabs`, `Carousel`, `Modal`, `ToastOverlay` |
+| **Display & Media** | `Label` (`Clip` / `Ellipsis` / `Wrap` / `Marquee`), `DynamicLabel`, `Image`, `DynamicImage`, `ProgressBar`, `RingGauge`, `Canvas` |
+| **Inputs & Forms** | `Button`, `Switch`, `Slider`, `Checkbox`, `Radio`, `Select` (floating dropdown), `TextInput`, `VirtualKeyboard` (QWERTY + Numeric) |
+| **Data & Navigation** | `ListView`, `CustomListView` (virtualized custom row painter), `Router`, `LazyRouter`, `NavStack`, `PerfOverlay` (FPS / CPU / RAM) |
+
+---
+
+## Architecture & Workspace
+
+| Crate / Directory | Description | `no_std` |
+| :--- | :--- | :---: |
+| [`crates/easy_ui_core`](./crates/easy_ui_core) | Zero-dependency core: widgets, Flex/Absolute layout, SDF renderer, dirty regions, themes, gestures, animations, routing | Yes |
+| [`crates/easy_ui_soft`](./crates/easy_ui_soft) | Software framebuffers (`Rgb32Framebuffer`, `Rgb565Framebuffer`) with pixel-level dirty-rect tracking | Yes |
+| [`crates/easy_ui_eg`](./crates/easy_ui_eg) | `embedded-graphics-core` `DrawTarget` adapter (`mipidsi`, `st7789`, `ili9341`, `ssd1306`, etc.) | Yes |
+| [`crates/easy_ui_stm32_dma2d`](./crates/easy_ui_stm32_dma2d) | Safe (`0 unsafe`) STM32 DMA2D (Chrom-ART) hardware 2D acceleration adapter (R2M fill + M2M_BLEND) | Yes |
+| [`crates/easy_ui_wgpu`](./crates/easy_ui_wgpu) | Hardware-accelerated `wgpu` GPU backend with dirty-row incremental texture upload | `std` |
+| [`crates/easy_ui_image`](./crates/easy_ui_image) | Compile-time `image!` proc-macro (SVG/PNG/JPG/BMP to Flash) + optional zero-alloc BMP & runtime decoders | Yes |
+| [`crates/easy_ui_ttf`](./crates/easy_ui_ttf) | Runtime `.ttf` / `.ttc` anti-aliased font provider powered by `fontdue` | `alloc` |
+| [`tools/easy_ui_fontgen`](./tools/easy_ui_fontgen) | Offline CLI to bake zero-copy 4-bit `.euf` font subsets from `.ttf` / `.ttc` | `std` |
+
+---
+
+## Getting Started
+
+### Run Desktop Examples
+
+```bash
+# Polished English Smart IoT Dashboard (Overview + Devices + Carousel)
+cargo run -p easy_ui_smart_dashboard
+
+# 5-page LazyRouter memory optimization & DirtyRegion demo
+cargo run -p easy_ui_lazy_multipage
+cargo run -p easy_ui_lazy_multipage --features easy_ui_core/fast-shapes
+
+# Static image! macro (SVG/PNG/JPG/BMP) + dynamic decoding + TextOverflow
+cargo run -p easy_ui_image_demo
+
+# Full widget gallery, input/virtual keyboard, multipage & carousel demos
+cargo run -p easy_ui_showcase
+cargo run -p easy_ui_input_demo
+cargo run -p easy_ui_carousel_demo
+cargo run -p easy_ui_multipage
+cargo run -p easy_ui_simulator
+```
+
+### Run Tests & Strict Clippy Checks
+
+```bash
+cargo test --workspace
+cargo test -p easy_ui_core --features fast-shapes
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+### Bake a Zero-Copy `.euf` Subset Font
+
+```bash
+cargo run -p easy_ui_fontgen -- \
+  --ttf "/path/to/font.ttf" \
+  --size 16 \
+  --preset common \
+  --scan-dir src \
+  --out assets/ui_16.euf
+```
+
+---
+
+## Documentation
+
+- [Architecture Guide](./ARCHITECTURE.md) — Internal design, layout pass, rendering pipeline, and memory model.
+- [Contributing Guide](./CONTRIBUTING.md) — Coding standards, widget authoring checklist, and safety rules.
+- [ESP32-C6 Wokwi Example](./examples/wokwi_esp32c6) — Running Easy UI on a simulated ESP32-C6 + ILI9341 SPI display with rotary encoder.
+
+## License
+
+Dual-licensed under either:
+
+- [MIT License](./LICENSE-MIT)
+- [Apache License, Version 2.0](./LICENSE-APACHE)
+
+at your option.

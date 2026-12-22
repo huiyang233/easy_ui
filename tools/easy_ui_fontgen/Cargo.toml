@@ -1,0 +1,13 @@
+[package]
+name = "easy_ui_fontgen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Offline 4-bit anti-aliased .euf font subset baker for easy_ui"
+
+[dependencies]
+easy_ui_core.workspace = true
+fontdue.workspace = true
+
+[lints]
+workspace = true

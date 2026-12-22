@@ -1,0 +1,267 @@
+//! `RingGauge` circular gauge widget (integer-only 256-level antialiased SDF ring + smooth animation + center value).
+
+use crate::anim::{Animated, Easing};
+use crate::geometry::{Point, Rect, Size};
+use crate::impl_styled;
+use crate::layout::{LayoutCtx, RenderCtx};
+use crate::render::Renderer;
+use crate::style::{FontId, Style};
+use crate::theme::{ColorToken, ColorValue};
+use crate::widget::progress_bar::format_percent;
+use crate::widget::traits::Widget;
+
+/// Embedded circular gauge widget (sweeps clockwise from 12 o'clock with integer-only 256-level antialiasing).
+pub struct RingGauge<'a, State> {
+    value_fn: fn(&State) -> u32,
+    max: u32,
+    thickness: u16,
+    label: Option<&'a str>,
+    show_percent: bool,
+    ring_color: Option<ColorValue>,
+    track_color: Option<ColorValue>,
+    anim_permille: Animated<u32>,
+    initialized: bool,
+    style: Style,
+}
+
+impl<'a, State> RingGauge<'a, State> {
+    /// Create a ring gauge widget (`value_fn` returns a current value within `0..=max`).
+    #[must_use]
+    pub const fn new(value_fn: fn(&State) -> u32, max: u32) -> Self {
+        Self {
+            value_fn,
+            max: if max == 0 { 100 } else { max },
+            thickness: 8,
+            label: None,
+            show_percent: true,
+            ring_color: None,
+            track_color: None,
+            anim_permille: Animated::new(0, 220, Easing::EaseOutCubic),
+            initialized: false,
+            style: Style::new(),
+        }
+    }
+
+    /// Set the ring stroke width in pixels.
+    #[must_use]
+    pub const fn thickness(mut self, px: u16) -> Self {
+        self.thickness = if px == 0 { 1 } else { px };
+        self
+    }
+
+    /// Set the subtitle label shown below the center value (e.g., `"Temp"` / `"Battery"`).
+    #[must_use]
+    pub const fn label(mut self, text: &'a str) -> Self {
+        self.label = Some(text);
+        self
+    }
+
+    /// Whether to display the percentage text in the center (enabled by default).
+    #[must_use]
+    pub const fn show_percent(mut self, enabled: bool) -> Self {
+        self.show_percent = enabled;
+        self
+    }
+
+    /// Customize the active arc color.
+    #[must_use]
+    pub fn ring_color(mut self, color: impl Into<ColorValue>) -> Self {
+        self.ring_color = Some(color.into());
+        self
+    }
+
+    /// Customize the background ring track color.
+    #[must_use]
+    pub fn track_color(mut self, color: impl Into<ColorValue>) -> Self {
+        self.track_color = Some(color.into());
+        self
+    }
+}
+
+impl_styled!(RingGauge<'a, State>, style);
+
+impl<State, Msg> Widget<State, Msg> for RingGauge<'_, State> {
+    fn widget_style(&self) -> &Style {
+        &self.style
+    }
+
+    fn measure(&self, _state: &State, available: Size, _ctx: &LayoutCtx<'_>) -> Size {
+        let default_d = 84u32;
+        Size::new(
+            self.style
+                .width
+                .resolve(available.width)
+                .unwrap_or(default_d.min(available.width)),
+            self.style
+                .height
+                .resolve(available.height)
+                .unwrap_or(default_d.min(available.height)),
+        )
+    }
+
+    fn render<R: Renderer>(
+        &mut self,
+        state: &State,
+        rect: Rect,
+        ctx: &mut RenderCtx<'_, '_, R>,
+    ) -> Result<(), R::Error> {
+        let val = (self.value_fn)(state).min(self.max);
+        let target = ((u64::from(val) * 1000) / u64::from(self.max.max(1))) as u32;
+        if !self.initialized {
+            self.anim_permille.snap(target);
+            self.initialized = true;
+        } else {
+            self.anim_permille.animate_to(target);
+        }
+
+        let content = rect.inset(self.style.padding);
+        let diameter = content.size.width.min(content.size.height);
+        if diameter < 8 {
+            return Ok(());
+        }
+
+        let cx = content.left().saturating_add((content.size.width / 2) as i32);
+        let cy = content.top().saturating_add((content.size.height / 2) as i32);
+        let outer_r = (diameter / 2).saturating_sub(1) as i64;
+        let thick = i64::from(self.thickness).min(outer_r.saturating_sub(1)).max(1);
+        let inner_r = outer_r.saturating_sub(thick);
+
+        let outer_fp = outer_r * 256;
+        let inner_fp = inner_r * 256;
+        let sweep_permille = self.anim_permille.current();
+
+        let track_c = self
+            .track_color
+            .map(|c| c.resolve(ctx.theme))
+            .unwrap_or_else(|| ctx.theme.color(ColorToken::Border));
+        let ring_c = self
+            .ring_color
+            .map(|c| c.resolve(ctx.theme))
+            .unwrap_or_else(|| ctx.theme.color(ColorToken::Primary));
+
+        let min_y = cy.saturating_sub(outer_r as i32 + 1);
+        let max_y = cy.saturating_add(outer_r as i32 + 1);
+        let min_x = cx.saturating_sub(outer_r as i32 + 1);
+        let max_x = cx.saturating_add(outer_r as i32 + 1);
+
+        for py in min_y..=max_y {
+            let dy = i64::from(py.saturating_sub(cy));
+            for px in min_x..=max_x {
+                let dx = i64::from(px.saturating_sub(cx));
+                let dist_sq_fp = (dx * 256) * (dx * 256) + (dy * 256) * (dy * 256);
+                let dist_fp = (dist_sq_fp as u64).isqrt() as i64;
+
+                let outer_cov = (outer_fp + 128 - dist_fp).clamp(0, 255);
+                if outer_cov == 0 {
+                    continue;
+                }
+                let inner_cov = (dist_fp - (inner_fp - 128)).clamp(0, 255);
+                if inner_cov == 0 {
+                    continue;
+                }
+                let alpha = ((outer_cov * inner_cov) / 255) as u8;
+                if alpha == 0 {
+                    continue;
+                }
+
+                let is_active = sweep_permille >= 1000
+                    || (sweep_permille > 0 && clockwise_permille_from_top(dx, dy) <= sweep_permille);
+                let color = if is_active { ring_c } else { track_c };
+                ctx.renderer.blend_pixel(Point::new(px, py), color, alpha)?;
+            }
+        }
+
+        // Center text
+        let mut buf = [0u8; 8];
+        if self.show_percent {
+            let pct = (sweep_permille / 10).min(100);
+            let s = format_percent(pct, &mut buf);
+            let ts = ctx.measure_text(s, FontId::SMALL);
+            let tx = cx.saturating_sub((ts.width / 2) as i32);
+            let ty = if self.label.is_some() {
+                cy.saturating_sub(ts.height as i32)
+            } else {
+                cy.saturating_sub((ts.height / 2) as i32)
+            };
+            ctx.draw_text(
+                Point::new(tx, ty),
+                s,
+                FontId::SMALL,
+                ctx.theme.color(ColorToken::Text),
+            )?;
+        }
+        if let Some(sub) = self.label {
+            let ls = ctx.measure_text(sub, FontId::SMALL);
+            let lx = cx.saturating_sub((ls.width / 2) as i32);
+            let ly = if self.show_percent {
+                cy.saturating_add(1)
+            } else {
+                cy.saturating_sub((ls.height / 2) as i32)
+            };
+            ctx.draw_text(
+                Point::new(lx, ly),
+                sub,
+                FontId::SMALL,
+                ctx.theme.color(ColorToken::TextMuted),
+            )?;
+        }
+
+        Ok(())
+    }
+
+    fn tick(&mut self, dt_ms: u32) -> bool {
+        self.anim_permille.tick(dt_ms)
+    }
+}
+
+/// Integer-only calculation of the clockwise angle from 12 o'clock in permille (`0..=1000`, accuracy < 0.15°).
+fn clockwise_permille_from_top(dx: i64, dy: i64) -> u32 {
+    if dx == 0 && dy == 0 {
+        return 0;
+    }
+    // Rotate the coordinate system so 12 o'clock (0, -1) is 0° and increases clockwise:
+    // let u = dx (right is positive), v = -dy (up is positive)
+    let u = dx;
+    let v = -dy;
+    let au = u.unsigned_abs();
+    let av = v.unsigned_abs();
+
+    // Compute the permille [0, 125] for atan(min/max) within the [0, 45°] octant
+    let octant = |min_v: u64, max_v: u64| -> u32 {
+        if max_v == 0 {
+            return 0;
+        }
+        let t = (min_v * 256) / max_v; // 0..=256
+        ((t * (125 * 256 + 45 * (256 - t))) / (256 * 256)) as u32
+    };
+
+    if u >= 0 && v >= 0 {
+        // First quadrant (0..=250)
+        if au <= av {
+            octant(au, av)
+        } else {
+            250u32.saturating_sub(octant(av, au))
+        }
+    } else if u >= 0 && v < 0 {
+        // Second quadrant (250..=500)
+        if av <= au {
+            250u32.saturating_add(octant(av, au))
+        } else {
+            500u32.saturating_sub(octant(au, av))
+        }
+    } else if u < 0 && v <= 0 {
+        // Third quadrant (500..=750)
+        if au <= av {
+            500u32.saturating_add(octant(au, av))
+        } else {
+            750u32.saturating_sub(octant(av, au))
+        }
+    } else {
+        // Fourth quadrant (750..=1000)
+        if av <= au {
+            750u32.saturating_add(octant(av, au))
+        } else {
+            1000u32.saturating_sub(octant(au, av))
+        }
+    }
+}

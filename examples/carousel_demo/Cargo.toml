@@ -1,0 +1,16 @@
+[package]
+name = "easy_ui_carousel_demo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Magnetic coverflow carousel feature selector demo (scale + alpha + snap)"
+
+[dependencies]
+easy_ui_core.workspace = true
+easy_ui_soft.workspace = true
+easy_ui_ttf.workspace = true
+softbuffer.workspace = true
+winit.workspace = true
+
+[lints]
+workspace = true

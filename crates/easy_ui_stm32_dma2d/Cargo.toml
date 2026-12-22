@@ -1,0 +1,12 @@
+[package]
+name = "easy_ui_stm32_dma2d"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "STM32 DMA2D hardware 2D acceleration adapter for easy_ui (no_std, 0 unsafe)"
+
+[dependencies]
+easy_ui_core.workspace = true
+
+[lints]
+workspace = true

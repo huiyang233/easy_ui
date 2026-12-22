@@ -1,0 +1,767 @@
+//! Rendering backend abstraction `Renderer` (minimal primitives + unified software anti-aliased defaults) and automatic clipping wrapper.
+
+use crate::color::Color;
+use crate::geometry::{Point, Rect, Size};
+use crate::render::clip::ClipStack;
+use crate::render::font::{BuiltinFontMeasurer, GrayscaleFont, GrayscaleGlyph, glyph_8x8};
+use crate::style::FontId;
+
+/// Unified rendering backend trait.
+///
+/// Any new backend only needs to implement `viewport`, `draw_pixel`, and `fill_rect` to run the entire UI;
+/// overriding `blend_pixel` automatically enables anti-aliased rounded corners, circles, and fonts;
+/// if the underlying target supports GPU (`wgpu`) or hardware 2D acceleration (e.g., DMA2D), high-level primitives can be overridden as needed.
+pub trait Renderer {
+    /// Rendering error type (infallible backends can use `core::convert::Infallible`).
+    type Error;
+
+    /// Returns the canvas viewport size.
+    #[must_use]
+    fn viewport(&self) -> Size;
+
+    /// Draws a single pixel (safely ignored if out of bounds, never panics).
+    fn draw_pixel(&mut self, pos: Point, color: Color) -> Result<(), Self::Error>;
+
+    /// Blends a single pixel with alpha coverage (`0..=255`) (base primitive for anti-aliasing).
+    fn blend_pixel(&mut self, pos: Point, color: Color, alpha: u8) -> Result<(), Self::Error> {
+        if alpha >= 128 {
+            self.draw_pixel(pos, color)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Fills a solid rectangle.
+    fn fill_rect(&mut self, rect: Rect, color: Color) -> Result<(), Self::Error>;
+
+    /// Draws a hollow rectangle border.
+    fn draw_border(&mut self, rect: Rect, width: u16, color: Color) -> Result<(), Self::Error> {
+        let bw = u32::from(width);
+        if bw == 0 || rect.is_empty() {
+            return Ok(());
+        }
+        let top_h = bw.min(rect.size.height);
+        let side_w = bw.min(rect.size.width);
+
+        self.fill_rect(Rect::new(rect.left(), rect.top(), rect.size.width, top_h), color)?;
+        let bottom_y = rect.bottom().saturating_sub(top_h as i32);
+        self.fill_rect(Rect::new(rect.left(), bottom_y, rect.size.width, top_h), color)?;
+        let inner_h = rect.size.height.saturating_sub(top_h.saturating_mul(2));
+        if inner_h > 0 {
+            let mid_y = rect.top().saturating_add(top_h as i32);
+            self.fill_rect(Rect::new(rect.left(), mid_y, side_w, inner_h), color)?;
+            let right_x = rect.right().saturating_sub(side_w as i32);
+            self.fill_rect(Rect::new(right_x, mid_y, side_w, inner_h), color)?;
+        }
+        Ok(())
+    }
+
+    /// Draws an anti-aliased rounded rectangle (256-level pure integer SDF + single-pass compositing, zero color bleeding, zero floats).
+    fn draw_rounded_rect(
+        &mut self,
+        rect: Rect,
+        radius: u16,
+        fill: Option<Color>,
+        border: Option<(u16, Color)>,
+    ) -> Result<(), Self::Error> {
+        if rect.is_empty() {
+            return Ok(());
+        }
+        let max_r = (rect.size.width.min(rect.size.height) / 2) as u16;
+        let r = radius.min(max_r);
+
+        if r == 0 {
+            if let Some(bg) = fill {
+                self.fill_rect(rect, bg)?;
+            }
+            if let Some((bw, bc)) = border {
+                self.draw_border(rect, bw, bc)?;
+            }
+            return Ok(());
+        }
+
+        let r_i32 = i32::from(r);
+        let bw = border.map_or(0u16, |(w, _)| w);
+        let border_color = border.and_then(|(w, c)| if w > 0 { Some(c) } else { None });
+        let bw_i32 = i32::from(bw);
+        let inner_r = r_i32.saturating_sub(bw_i32).max(0);
+
+        // 1. Center body and four straight edges (non-overlapping to prevent double-pass blending)
+        let mid_w = rect.size.width.saturating_sub(u32::from(r).saturating_mul(2));
+        let mid_h = rect.size.height.saturating_sub(u32::from(r).saturating_mul(2));
+
+        if let Some(bg) = fill {
+            // Center rectangle (excluding left/right border widths)
+            let inner_mid_w = rect.size.width.saturating_sub(u32::from(bw).saturating_mul(2));
+            if mid_h > 0 && inner_mid_w > 0 {
+                self.fill_rect(
+                    Rect::new(
+                        rect.left().saturating_add(bw_i32),
+                        rect.top().saturating_add(r_i32),
+                        inner_mid_w,
+                        mid_h,
+                    ),
+                    bg,
+                )?;
+            }
+            // Inner fill for top/bottom straight caps (excluding top/bottom border widths)
+            let cap_fill_h = u32::from(r).saturating_sub(u32::from(bw));
+            if mid_w > 0 && cap_fill_h > 0 {
+                let x = rect.left().saturating_add(r_i32);
+                self.fill_rect(
+                    Rect::new(x, rect.top().saturating_add(bw_i32), mid_w, cap_fill_h),
+                    bg,
+                )?;
+                self.fill_rect(
+                    Rect::new(x, rect.bottom().saturating_sub(r_i32), mid_w, cap_fill_h),
+                    bg,
+                )?;
+            }
+        }
+
+        if let Some(bc) = border_color {
+            if mid_w > 0 {
+                let x = rect.left().saturating_add(r_i32);
+                self.fill_rect(Rect::new(x, rect.top(), mid_w, u32::from(bw)), bc)?;
+                self.fill_rect(
+                    Rect::new(x, rect.bottom().saturating_sub(bw_i32), mid_w, u32::from(bw)),
+                    bc,
+                )?;
+            }
+            if mid_h > 0 {
+                let y = rect.top().saturating_add(r_i32);
+                self.fill_rect(Rect::new(rect.left(), y, u32::from(bw), mid_h), bc)?;
+                self.fill_rect(
+                    Rect::new(rect.right().saturating_sub(bw_i32), y, u32::from(bw), mid_h),
+                    bc,
+                )?;
+            }
+        }
+
+        // 2. Four rounded corner regions (45-degree diagonal symmetry: 1 calculation reused for 8 pixels, bit-identical quality at half the compute)
+        #[cfg(not(feature = "fast-shapes"))]
+        {
+            for dy in 0..r_i32 {
+                for dx in dy..r_i32 {
+                    let dist = corner_sdf_dist_fp(dx, dy, r_i32);
+                    let outer_alpha = sdf_coverage(dist, r_i32);
+                    if outer_alpha == 0 {
+                        continue;
+                    }
+
+                    let (fg, alpha) = match (fill, border_color) {
+                        (Some(bg), Some(bc)) => {
+                            let inner_alpha = sdf_coverage(dist, inner_r);
+                            (Color::blend(bc, bg, inner_alpha), outer_alpha)
+                        }
+                        (Some(bg), None) => (bg, outer_alpha),
+                        (None, Some(bc)) => {
+                            let inner_alpha = sdf_coverage(dist, inner_r);
+                            (bc, outer_alpha.saturating_sub(inner_alpha))
+                        }
+                        (None, None) => continue,
+                    };
+
+                    if alpha == 0 {
+                        continue;
+                    }
+
+                    plot_4_corners_blend(self, rect, dx, dy, fg, alpha)?;
+                    if dx != dy {
+                        plot_4_corners_blend(self, rect, dy, dx, fg, alpha)?;
+                    }
+                }
+            }
+        }
+        #[cfg(feature = "fast-shapes")]
+        {
+            // Fast integer mode: zero isqrt, zero blending; ideal for low-clock MCUs and 1-bit monochrome displays
+            let r_sq = (i64::from(r_i32) * 2).pow(2);
+            let inner_sq = (i64::from(inner_r) * 2).pow(2);
+            for dy in 0..r_i32 {
+                let py = i64::from(r_i32.saturating_sub(dy)) * 2 - 1;
+                let py_sq = py * py;
+                for dx in dy..r_i32 {
+                    let px = i64::from(r_i32.saturating_sub(dx)) * 2 - 1;
+                    let d_sq = px * px + py_sq;
+                    if d_sq > r_sq {
+                        continue;
+                    }
+                    let color = match (fill, border_color) {
+                        (Some(bg), Some(bc)) => {
+                            if d_sq <= inner_sq { bg } else { bc }
+                        }
+                        (Some(bg), None) => bg,
+                        (None, Some(bc)) => {
+                            if d_sq <= inner_sq {
+                                continue;
+                            }
+                            bc
+                        }
+                        (None, None) => continue,
+                    };
+                    plot_4_corners_solid(self, rect, dx, dy, color)?;
+                    if dx != dy {
+                        plot_4_corners_solid(self, rect, dy, dx, color)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Draws an anti-aliased circle (256-level pure integer SDF + octant symmetry by default; zero-sqrt fast mode with `fast-shapes`).
+    fn draw_circle(
+        &mut self,
+        center: Point,
+        radius: u16,
+        fill: Option<Color>,
+        border: Option<(u16, Color)>,
+    ) -> Result<(), Self::Error> {
+        if radius == 0 {
+            return Ok(());
+        }
+        let r = i32::from(radius);
+        let bw = border.map_or(0u16, |(w, _)| w);
+        let border_color = border.and_then(|(w, c)| if w > 0 { Some(c) } else { None });
+        let inner_r = r.saturating_sub(i32::from(bw)).max(0);
+
+        // Exploit 1/8 circle symmetry: 1 distance calculation reused across 8 pixels (87.5% fewer isqrt calls, bit-identical)
+        #[cfg(not(feature = "fast-shapes"))]
+        {
+            for dy in 0..r {
+                for dx in dy..r {
+                    let dist = circle_sdf_dist_fp(dx, dy);
+                    let outer_alpha = sdf_coverage(dist, r);
+                    if outer_alpha == 0 {
+                        continue;
+                    }
+
+                    let (fg, alpha) = match (fill, border_color) {
+                        (Some(bg), Some(bc)) => {
+                            let inner_alpha = sdf_coverage(dist, inner_r);
+                            (Color::blend(bc, bg, inner_alpha), outer_alpha)
+                        }
+                        (Some(bg), None) => (bg, outer_alpha),
+                        (None, Some(bc)) => {
+                            let inner_alpha = sdf_coverage(dist, inner_r);
+                            (bc, outer_alpha.saturating_sub(inner_alpha))
+                        }
+                        (None, None) => continue,
+                    };
+
+                    if alpha > 0 {
+                        plot_4_quadrants_blend(self, center, dx, dy, fg, alpha)?;
+                        if dx != dy {
+                            plot_4_quadrants_blend(self, center, dy, dx, fg, alpha)?;
+                        }
+                    }
+                }
+            }
+        }
+        #[cfg(feature = "fast-shapes")]
+        {
+            let r_sq = (i64::from(r) * 2).pow(2);
+            let inner_sq = (i64::from(inner_r) * 2).pow(2);
+            for dy in 0..r {
+                let py = i64::from(dy) * 2 + 1;
+                let py_sq = py * py;
+                for dx in dy..r {
+                    let px = i64::from(dx) * 2 + 1;
+                    let d_sq = px * px + py_sq;
+                    if d_sq > r_sq {
+                        continue;
+                    }
+                    let color = match (fill, border_color) {
+                        (Some(bg), Some(bc)) => {
+                            if d_sq <= inner_sq { bg } else { bc }
+                        }
+                        (Some(bg), None) => bg,
+                        (None, Some(bc)) => {
+                            if d_sq <= inner_sq {
+                                continue;
+                            }
+                            bc
+                        }
+                        (None, None) => continue,
+                    };
+                    plot_4_quadrants_solid(self, center, dx, dy, color)?;
+                    if dx != dy {
+                        plot_4_quadrants_solid(self, center, dy, dx, color)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Fills a rectangle supporting the color's alpha channel (uses fast `fill_rect` when opaque, per-pixel `blend_pixel` when translucent).
+    fn fill_rect_alpha(&mut self, rect: Rect, color: Color) -> Result<(), Self::Error> {
+        let a = color.alpha();
+        if a == 0 || rect.is_empty() {
+            return Ok(());
+        }
+        if a == 255 {
+            return self.fill_rect(rect, color);
+        }
+        for y in rect.top()..rect.bottom() {
+            for x in rect.left()..rect.right() {
+                self.blend_pixel(Point::new(x, y), color, a)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Draws a 256-level anti-aliased line segment (pure integer SDF capsule, supports arbitrary width and alpha with smooth round caps).
+    fn draw_line(
+        &mut self,
+        p0: Point,
+        p1: Point,
+        width: u16,
+        color: Color,
+    ) -> Result<(), Self::Error> {
+        let color_alpha = color.alpha();
+        if width == 0 || color_alpha == 0 {
+            return Ok(());
+        }
+        let radius_fp = i32::from(width).saturating_mul(128); // Half-width (1px = 256 units)
+        let pad = i32::from(width.div_ceil(2)).saturating_add(2);
+        let min_x = p0.x.min(p1.x).saturating_sub(pad);
+        let max_x = p0.x.max(p1.x).saturating_add(pad);
+        let min_y = p0.y.min(p1.y).saturating_sub(pad);
+        let max_y = p0.y.max(p1.y).saturating_add(pad);
+
+        let ax = i64::from(p0.x) * 256 + 128;
+        let ay = i64::from(p0.y) * 256 + 128;
+        let bx = i64::from(p1.x) * 256 + 128;
+        let by = i64::from(p1.y) * 256 + 128;
+        let abx = bx - ax;
+        let aby = by - ay;
+        let ab_len_sq = abx * abx + aby * aby;
+
+        for y in min_y..=max_y {
+            let py = i64::from(y) * 256 + 128;
+            for x in min_x..=max_x {
+                let px = i64::from(x) * 256 + 128;
+                let dist_sq = if ab_len_sq == 0 {
+                    let dx = px - ax;
+                    let dy = py - ay;
+                    (dx * dx + dy * dy) as u64
+                } else {
+                    let apx = px - ax;
+                    let apy = py - ay;
+                    let dot = apx * abx + apy * aby;
+                    let (cx, cy) = if dot <= 0 {
+                        (ax, ay)
+                    } else if dot >= ab_len_sq {
+                        (bx, by)
+                    } else {
+                        // Compute exact projection point using 128-bit arithmetic to avoid overflow
+                        let cx = ax + ((i128::from(dot) * i128::from(abx)) / i128::from(ab_len_sq)) as i64;
+                        let cy = ay + ((i128::from(dot) * i128::from(aby)) / i128::from(ab_len_sq)) as i64;
+                        (cx, cy)
+                    };
+                    let dx = px - cx;
+                    let dy = py - cy;
+                    (dx * dx + dy * dy) as u64
+                };
+
+                let dist_fp = dist_sq.isqrt() as i32;
+                let cov = 128i32.saturating_sub(dist_fp.saturating_sub(radius_fp));
+                if cov > 0 {
+                    let shape_alpha = cov.min(255) as u8;
+                    let final_alpha = mul_alpha(shape_alpha, color_alpha);
+                    if final_alpha > 0 {
+                        self.blend_pixel(Point::new(x, y), color, final_alpha)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Draws a 4-bit anti-aliased grayscale glyph (for baked offline TTF fonts, multiplying by the color's alpha).
+    fn draw_grayscale_glyph(
+        &mut self,
+        origin: Point,
+        glyph: GrayscaleGlyph<'_>,
+        color: Color,
+    ) -> Result<(), Self::Error> {
+        let color_alpha = color.alpha();
+        if color_alpha == 0 {
+            return Ok(());
+        }
+        for y in 0..glyph.height {
+            for x in 0..glyph.width {
+                let alpha = mul_alpha(glyph.alpha_at(x, y), color_alpha);
+                if alpha > 0 {
+                    self.blend_pixel(
+                        origin.offset(i32::from(x), i32::from(y)),
+                        color,
+                        alpha,
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Draws text using a 4-bit anti-aliased font (zero-copy).
+    fn draw_grayscale_text<F: GrayscaleFont>(
+        &mut self,
+        origin: Point,
+        text: &str,
+        font: &F,
+        color: Color,
+    ) -> Result<(), Self::Error> {
+        let mut cursor_x = origin.x;
+        for ch in text.chars() {
+            if let Some(g) = font.glyph(ch) {
+                self.draw_grayscale_glyph(Point::new(cursor_x, origin.y), g, color)?;
+                cursor_x = cursor_x.saturating_add(i32::from(g.advance_x));
+            }
+        }
+        Ok(())
+    }
+
+    /// Draws a single line of text (the built-in 8x8 font automatically enables diagonal edge anti-aliasing at 2x scale).
+    fn draw_text(
+        &mut self,
+        origin: Point,
+        text: &str,
+        font: FontId,
+        color: Color,
+    ) -> Result<(), Self::Error> {
+        let scale = BuiltinFontMeasurer::scale(font) as i32;
+        let step_x = 8i32.saturating_mul(scale);
+        let mut cursor_x = origin.x;
+
+        for ch in text.chars() {
+            let bitmap = glyph_8x8(ch);
+            if scale == 1 {
+                for (row_idx, &row_bits) in bitmap.iter().enumerate() {
+                    if row_bits == 0 {
+                        continue;
+                    }
+                    let py = origin.y.saturating_add(row_idx as i32);
+                    for col_idx in 0..8i32 {
+                        if (row_bits & (0x80 >> col_idx)) != 0 {
+                            self.draw_pixel(Point::new(cursor_x.saturating_add(col_idx), py), color)?;
+                        }
+                    }
+                }
+            } else {
+                // 2x scaling anti-aliased smoothing: fill diagonal jagged corners with translucent pixels
+                let bit_at = |r: i32, c: i32| -> bool {
+                    if !(0..8).contains(&r) || !(0..8).contains(&c) {
+                        return false;
+                    }
+                    bitmap
+                        .get(r as usize)
+                        .is_some_and(|&bits| (bits & (0x80 >> c)) != 0)
+                };
+
+                for r in 0..8i32 {
+                    for c in 0..8i32 {
+                        let base_x = cursor_x.saturating_add(c.saturating_mul(scale));
+                        let base_y = origin.y.saturating_add(r.saturating_mul(scale));
+                        if bit_at(r, c) {
+                            self.fill_rect(
+                                Rect::new(base_x, base_y, scale as u32, scale as u32),
+                                color,
+                            )?;
+                        } else {
+                            // Detect diagonal corner connections across 4 quadrants and smooth stair-stepping with translucent pixels
+                            let up = bit_at(r - 1, c);
+                            let down = bit_at(r + 1, c);
+                            let left = bit_at(r, c - 1);
+                            let right = bit_at(r, c + 1);
+                            if up && left {
+                                self.blend_pixel(Point::new(base_x, base_y), color, 110)?;
+                            }
+                            if up && right {
+                                self.blend_pixel(
+                                    Point::new(base_x.saturating_add(scale - 1), base_y),
+                                    color,
+                                    110,
+                                )?;
+                            }
+                            if down && left {
+                                self.blend_pixel(
+                                    Point::new(base_x, base_y.saturating_add(scale - 1)),
+                                    color,
+                                    110,
+                                )?;
+                            }
+                            if down && right {
+                                self.blend_pixel(
+                                    Point::new(
+                                        base_x.saturating_add(scale - 1),
+                                        base_y.saturating_add(scale - 1),
+                                    ),
+                                    color,
+                                    110,
+                                )?;
+                            }
+                        }
+                    }
+                }
+            }
+            cursor_x = cursor_x.saturating_add(step_x);
+        }
+        Ok(())
+    }
+}
+
+#[inline]
+const fn mul_alpha(a: u8, b: u8) -> u8 {
+    if b == 255 {
+        a
+    } else if a == 255 {
+        b
+    } else {
+        ((a as u16 * b as u16 + 127) / 255) as u8
+    }
+}
+
+#[cfg(not(feature = "fast-shapes"))]
+#[inline]
+fn plot_4_corners_blend<R: Renderer + ?Sized>(
+    r: &mut R,
+    rect: Rect,
+    dx: i32,
+    dy: i32,
+    fg: Color,
+    alpha: u8,
+) -> Result<(), R::Error> {
+    let lx = rect.left().saturating_add(dx);
+    let rx = rect.right().saturating_sub(1).saturating_sub(dx);
+    let ty = rect.top().saturating_add(dy);
+    let by = rect.bottom().saturating_sub(1).saturating_sub(dy);
+    r.blend_pixel(Point::new(lx, ty), fg, alpha)?;
+    r.blend_pixel(Point::new(rx, ty), fg, alpha)?;
+    r.blend_pixel(Point::new(lx, by), fg, alpha)?;
+    r.blend_pixel(Point::new(rx, by), fg, alpha)
+}
+
+#[cfg(feature = "fast-shapes")]
+#[inline]
+fn plot_4_corners_solid<R: Renderer + ?Sized>(
+    r: &mut R,
+    rect: Rect,
+    dx: i32,
+    dy: i32,
+    color: Color,
+) -> Result<(), R::Error> {
+    let lx = rect.left().saturating_add(dx);
+    let rx = rect.right().saturating_sub(1).saturating_sub(dx);
+    let ty = rect.top().saturating_add(dy);
+    let by = rect.bottom().saturating_sub(1).saturating_sub(dy);
+    r.draw_pixel(Point::new(lx, ty), color)?;
+    r.draw_pixel(Point::new(rx, ty), color)?;
+    r.draw_pixel(Point::new(lx, by), color)?;
+    r.draw_pixel(Point::new(rx, by), color)
+}
+
+#[cfg(not(feature = "fast-shapes"))]
+#[inline]
+fn plot_4_quadrants_blend<R: Renderer + ?Sized>(
+    r: &mut R,
+    center: Point,
+    dx: i32,
+    dy: i32,
+    fg: Color,
+    alpha: u8,
+) -> Result<(), R::Error> {
+    let ndx = (-1i32).saturating_sub(dx);
+    let ndy = (-1i32).saturating_sub(dy);
+    r.blend_pixel(center.offset(dx, dy), fg, alpha)?;
+    r.blend_pixel(center.offset(ndx, dy), fg, alpha)?;
+    r.blend_pixel(center.offset(dx, ndy), fg, alpha)?;
+    r.blend_pixel(center.offset(ndx, ndy), fg, alpha)
+}
+
+#[cfg(feature = "fast-shapes")]
+#[inline]
+fn plot_4_quadrants_solid<R: Renderer + ?Sized>(
+    r: &mut R,
+    center: Point,
+    dx: i32,
+    dy: i32,
+    color: Color,
+) -> Result<(), R::Error> {
+    let ndx = (-1i32).saturating_sub(dx);
+    let ndy = (-1i32).saturating_sub(dy);
+    r.draw_pixel(center.offset(dx, dy), color)?;
+    r.draw_pixel(center.offset(ndx, dy), color)?;
+    r.draw_pixel(center.offset(dx, ndy), color)?;
+    r.draw_pixel(center.offset(ndx, ndy), color)
+}
+
+/// Computes fixed-point distance from a corner pixel center to the arc center (1 pixel = 256 units, pure integer `isqrt`).
+#[cfg(not(feature = "fast-shapes"))]
+#[inline]
+const fn corner_sdf_dist_fp(dx: i32, dy: i32, r: i32) -> i32 {
+    let px = (r.saturating_sub(dx)).saturating_mul(256).saturating_sub(128) as i64;
+    let py = (r.saturating_sub(dy)).saturating_mul(256).saturating_sub(128) as i64;
+    let dist_sq = (px * px + py * py) as u64;
+    dist_sq.isqrt() as i32
+}
+
+/// Computes fixed-point distance from a circle pixel center to the circle center (1 pixel = 256 units, pure integer `isqrt`).
+#[cfg(not(feature = "fast-shapes"))]
+#[inline]
+const fn circle_sdf_dist_fp(dx: i32, dy: i32) -> i32 {
+    let px = dx.saturating_mul(256).saturating_add(128) as i64;
+    let py = dy.saturating_mul(256).saturating_add(128) as i64;
+    let dist_sq = (px * px + py * py) as u64;
+    dist_sq.isqrt() as i32
+}
+
+/// Converts a fixed-point distance and radius into 256-level anti-aliased coverage (`0..=255`).
+#[cfg(not(feature = "fast-shapes"))]
+#[inline]
+const fn sdf_coverage(dist_fp: i32, radius_px: i32) -> u8 {
+    if radius_px <= 0 {
+        return 0;
+    }
+    let radius_fp = radius_px.saturating_mul(256);
+    let signed_dist = dist_fp.saturating_sub(radius_fp);
+    // 1-pixel transition band: linearly map [-128, +128] to [255, 0]
+    let cov = 128i32.saturating_sub(signed_dist);
+    if cov <= 0 {
+        0
+    } else if cov >= 255 {
+        255
+    } else {
+        cov as u8
+    }
+}
+
+/// Renderer wrapper with clip stack and container-level opacity stack, intercepting all draw calls uniformly so backends and widgets need no duplicate logic.
+pub struct ClippedRenderer<'a, R: Renderer, const DEPTH: usize = 16> {
+    inner: &'a mut R,
+    clips: ClipStack<DEPTH>,
+    opacity_stack: [u8; DEPTH],
+    opacity_len: usize,
+}
+
+impl<'a, R: Renderer, const DEPTH: usize> ClippedRenderer<'a, R, DEPTH> {
+    /// Wraps an underlying renderer and initializes viewport clipping and 100% opacity.
+    #[must_use]
+    pub fn new(inner: &'a mut R) -> Self {
+        let vp = inner.viewport();
+        let mut opacity_stack = [255u8; DEPTH];
+        if let Some(first) = opacity_stack.first_mut() {
+            *first = 255;
+        }
+        Self {
+            inner,
+            clips: ClipStack::new(Rect::from_origin_size(Point::ZERO, vp)),
+            opacity_stack,
+            opacity_len: if DEPTH > 0 { 1 } else { 0 },
+        }
+    }
+
+    /// Pushes a new clip region.
+    pub fn push_clip(&mut self, rect: Rect) -> bool {
+        self.clips.push(rect)
+    }
+
+    /// Pops the current clip region.
+    pub fn pop_clip(&mut self) {
+        self.clips.pop();
+    }
+
+    /// Returns the currently active clip rectangle.
+    #[must_use]
+    pub fn current_clip(&self) -> Rect {
+        self.clips.current()
+    }
+
+    /// Returns the currently active container opacity (`0..=255`).
+    #[must_use]
+    #[inline]
+    pub fn current_opacity(&self) -> u8 {
+        if self.opacity_len == 0 {
+            return 255;
+        }
+        self.opacity_stack
+            .get(self.opacity_len.saturating_sub(1))
+            .copied()
+            .unwrap_or(255)
+    }
+
+    /// Pushes container-level opacity (automatically multiplied by parent opacity; returns `false` without panicking if full).
+    pub fn push_opacity(&mut self, alpha: u8) -> bool {
+        let next = mul_alpha(self.current_opacity(), alpha);
+        if let Some(slot) = self.opacity_stack.get_mut(self.opacity_len) {
+            *slot = next;
+            self.opacity_len = self.opacity_len.saturating_add(1);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Pops the current container-level opacity.
+    pub fn pop_opacity(&mut self) {
+        if self.opacity_len > 1 {
+            self.opacity_len = self.opacity_len.saturating_sub(1);
+        }
+    }
+}
+
+impl<R: Renderer, const DEPTH: usize> Renderer for ClippedRenderer<'_, R, DEPTH> {
+    type Error = R::Error;
+
+    fn viewport(&self) -> Size {
+        self.inner.viewport()
+    }
+
+    fn draw_pixel(&mut self, pos: Point, color: Color) -> Result<(), Self::Error> {
+        let opacity = self.current_opacity();
+        if opacity == 0 || !self.clips.current().contains(pos) {
+            return Ok(());
+        }
+        if opacity == 255 {
+            self.inner.draw_pixel(pos, color)
+        } else {
+            self.inner
+                .blend_pixel(pos, color, mul_alpha(color.a, opacity))
+        }
+    }
+
+    fn blend_pixel(&mut self, pos: Point, color: Color, alpha: u8) -> Result<(), Self::Error> {
+        let eff = mul_alpha(alpha, self.current_opacity());
+        if eff == 0 || !self.clips.current().contains(pos) {
+            return Ok(());
+        }
+        self.inner.blend_pixel(pos, color, eff)
+    }
+
+    fn fill_rect(&mut self, rect: Rect, color: Color) -> Result<(), Self::Error> {
+        let opacity = self.current_opacity();
+        if opacity == 0 {
+            return Ok(());
+        }
+        let clipped = rect.intersect(self.clips.current());
+        if clipped.is_empty() {
+            return Ok(());
+        }
+        if opacity == 255 {
+            self.inner.fill_rect(clipped, color)
+        } else {
+            let eff = mul_alpha(color.a, opacity);
+            if eff == 0 {
+                return Ok(());
+            }
+            for y in clipped.top()..clipped.bottom() {
+                for x in clipped.left()..clipped.right() {
+                    self.inner.blend_pixel(Point::new(x, y), color, eff)?;
+                }
+            }
+            Ok(())
+        }
+    }
+}

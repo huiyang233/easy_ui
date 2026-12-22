@@ -1,0 +1,13 @@
+[package]
+name = "easy_ui_eg"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "embedded-graphics-core DrawTarget renderer adapter for easy_ui (no_std, 0 unsafe)"
+
+[dependencies]
+easy_ui_core.workspace = true
+embedded-graphics-core.workspace = true
+
+[lints]
+workspace = true

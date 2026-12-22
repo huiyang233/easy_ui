@@ -1,0 +1,18 @@
+[package]
+name = "easy_ui_smart_dashboard"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Polished English embedded Smart Dashboard showcase with live desktop simulator and headless PNG screenshot export"
+
+[dependencies]
+easy_ui_core = { workspace = true, features = ["perf-overlay"] }
+easy_ui_image = { workspace = true, features = ["macros"] }
+easy_ui_soft.workspace = true
+easy_ui_ttf.workspace = true
+image.workspace = true
+softbuffer.workspace = true
+winit.workspace = true
+
+[lints]
+workspace = true

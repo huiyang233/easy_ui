@@ -1,0 +1,18 @@
+[package]
+name = "easy_ui_core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Zero-dependency, no_std, zero-copy, zero-unsafe embedded UI core"
+
+[features]
+default = []
+# Enable the system-level FPS / CPU / memory overlay
+perf-overlay = []
+# Enable fast geometry mode (skips 256-level SDF integer sqrt and AA blending, ideal for low-clock MCUs / 1-bit OLEDs)
+fast-shapes = []
+
+[dependencies]
+
+[lints]
+workspace = true

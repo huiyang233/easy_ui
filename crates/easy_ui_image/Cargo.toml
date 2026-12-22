@@ -1,0 +1,24 @@
+[package]
+name = "easy_ui_image"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Static compile-time image! macro (PNG/JPG/BMP/SVG) and optional runtime decoders for easy_ui"
+
+[features]
+# Enable compile-time static baking macro only by default (no_std, 0 RAM, 0 runtime decoding overhead)
+default = ["macros"]
+# Compile-time static baking macro: image!("assets/icon.svg", ...)
+macros = ["dep:easy_ui_image_macros"]
+# Optional: zero-heap-allocation no_std dynamic BMP parser
+bmp = []
+# Optional: runtime dynamic PNG / JPG / BMP decoding (requires alloc, suitable for SD card or network images)
+runtime = ["dep:image"]
+
+[dependencies]
+easy_ui_core.workspace = true
+easy_ui_image_macros = { workspace = true, optional = true }
+image = { workspace = true, optional = true }
+
+[lints]
+workspace = true

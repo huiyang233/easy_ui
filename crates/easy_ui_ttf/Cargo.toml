@@ -1,0 +1,13 @@
+[package]
+name = "easy_ui_ttf"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Direct TTF/OTF/TTC anti-aliased FontProvider for easy_ui (no_std + alloc, based on fontdue)"
+
+[dependencies]
+easy_ui_core.workspace = true
+fontdue.workspace = true
+
+[lints]
+workspace = true

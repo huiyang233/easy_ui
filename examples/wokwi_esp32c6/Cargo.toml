@@ -1,0 +1,25 @@
+[package]
+name = "easy_ui_wokwi_c6"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "ESP32-C6 Wokwi simulator firmware for easy_ui (no_std, 0 unsafe, ILI9341 + KY-040 encoder)"
+
+[dependencies]
+easy_ui_core = { path = "../../crates/easy_ui_core", features = ["perf-overlay"] }
+esp-hal = { version = "1.0", features = ["esp32c6"] }
+esp-bootloader-esp-idf = { version = "0.4", features = ["esp32c6"] }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+debug = false
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"

@@ -1,0 +1,844 @@
+//! Generic magnetic `Carousel` container widget wrapping arbitrary `Widget` children (via `.child(...)` or tuple `.children((...))`),
+//! providing horizontal drag tracking, snap-to-center physics, dynamic center-large/side-small scaling, and `push_opacity` fade.
+
+use crate::anim::{Animated, Easing};
+use crate::color::Color;
+use crate::geometry::{Px, Rect, Size};
+use crate::impl_styled;
+use crate::input::{NavEvent, PointerEvent, UiEvent};
+use crate::layout::{EventCtx, LayoutCtx, RenderCtx};
+use crate::render::{Renderer, render_box};
+use crate::style::Style;
+use crate::theme::ColorToken;
+use crate::widget::children::{ChildPair, EmptyChildren};
+use crate::widget::traits::Widget;
+
+/// Static heterogeneous child collection trait for `Carousel` (supports random index access for painter's-algorithm depth sorting).
+pub trait CarouselItems<State, Msg> {
+    /// Returns the number of child cards.
+    fn item_count(&self) -> usize;
+
+    /// Returns the number of focusable slots inside the card at `index`.
+    fn item_focus_count(&self, index: usize, state: &State) -> usize;
+
+    /// Renders the card at `index`.
+    fn render_item<R: Renderer>(
+        &mut self,
+        index: usize,
+        state: &State,
+        rect: Rect,
+        ctx: &mut RenderCtx<'_, '_, R>,
+    ) -> Result<(), R::Error>;
+
+    /// Dispatches an input event to the card at `index`.
+    fn handle_item_event(
+        &mut self,
+        index: usize,
+        state: &mut State,
+        rect: Rect,
+        event: UiEvent,
+        ctx: &mut EventCtx<'_>,
+    ) -> Option<Msg>;
+
+    /// Advances animations inside all child cards.
+    fn tick_items(&mut self, dt_ms: u32) -> bool;
+
+    /// Forwards the second-pass overlay render to all child cards.
+    fn render_items_overlay<R: Renderer>(
+        &mut self,
+        state: &State,
+        rect: Rect,
+        ctx: &mut RenderCtx<'_, '_, R>,
+    ) -> Result<(), R::Error>;
+
+    /// Forwards priority overlay event interception to all child cards.
+    fn handle_items_overlay_event(
+        &mut self,
+        state: &mut State,
+        rect: Rect,
+        event: UiEvent,
+        ctx: &mut EventCtx<'_>,
+    ) -> (bool, Option<Msg>);
+}
+
+impl<State, Msg> CarouselItems<State, Msg> for EmptyChildren {
+    fn item_count(&self) -> usize {
+        0
+    }
+
+    fn item_focus_count(&self, _index: usize, _state: &State) -> usize {
+        0
+    }
+
+    fn render_item<R: Renderer>(
+        &mut self,
+        _index: usize,
+        _state: &State,
+        _rect: Rect,
+        _ctx: &mut RenderCtx<'_, '_, R>,
+    ) -> Result<(), R::Error> {
+        Ok(())
+    }
+
+    fn handle_item_event(
+        &mut self,
+        _index: usize,
+        _state: &mut State,
+        _rect: Rect,
+        _event: UiEvent,
+        _ctx: &mut EventCtx<'_>,
+    ) -> Option<Msg> {
+        None
+    }
+
+    fn tick_items(&mut self, _dt_ms: u32) -> bool {
+        false
+    }
+
+    fn render_items_overlay<R: Renderer>(
+        &mut self,
+        _state: &State,
+        _rect: Rect,
+        _ctx: &mut RenderCtx<'_, '_, R>,
+    ) -> Result<(), R::Error> {
+        Ok(())
+    }
+
+    fn handle_items_overlay_event(
+        &mut self,
+        _state: &mut State,
+        _rect: Rect,
+        _event: UiEvent,
+        _ctx: &mut EventCtx<'_>,
+    ) -> (bool, Option<Msg>) {
+        (false, None)
+    }
+}
+
+impl<State, Msg, Head, Tail> CarouselItems<State, Msg> for ChildPair<Head, Tail>
+where
+    Head: CarouselItems<State, Msg>,
+    Tail: Widget<State, Msg>,
+{
+    fn item_count(&self) -> usize {
+        self.head.item_count().saturating_add(1)
+    }
+
+    fn item_focus_count(&self, index: usize, state: &State) -> usize {
+        let hc = self.head.item_count();
+        if index < hc {
+            self.head.item_focus_count(index, state)
+        } else if index == hc {
+            self.tail.focus_count(state)
+        } else {
+            0
+        }
+    }
+
+    fn render_item<R: Renderer>(
+        &mut self,
+        index: usize,
+        state: &State,
+        rect: Rect,
+        ctx: &mut RenderCtx<'_, '_, R>,
+    ) -> Result<(), R::Error> {
+        let hc = self.head.item_count();
+        if index < hc {
+            self.head.render_item(index, state, rect, ctx)
+        } else if index == hc {
+            self.tail.render(state, rect, ctx)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn handle_item_event(
+        &mut self,
+        index: usize,
+        state: &mut State,
+        rect: Rect,
+        event: UiEvent,
+        ctx: &mut EventCtx<'_>,
+    ) -> Option<Msg> {
+        let hc = self.head.item_count();
+        if index < hc {
+            self.head.handle_item_event(index, state, rect, event, ctx)
+        } else if index == hc {
+            self.tail.handle_event(state, rect, event, ctx)
+        } else {
+            None
+        }
+    }
+
+    fn tick_items(&mut self, dt_ms: u32) -> bool {
+        let a = self.head.tick_items(dt_ms);
+        let b = self.tail.tick(dt_ms);
+        a || b
+    }
+
+    fn render_items_overlay<R: Renderer>(
+        &mut self,
+        state: &State,
+        rect: Rect,
+        ctx: &mut RenderCtx<'_, '_, R>,
+    ) -> Result<(), R::Error> {
+        self.head.render_items_overlay(state, rect, ctx)?;
+        self.tail.render_overlay(state, rect, ctx)
+    }
+
+    fn handle_items_overlay_event(
+        &mut self,
+        state: &mut State,
+        rect: Rect,
+        event: UiEvent,
+        ctx: &mut EventCtx<'_>,
+    ) -> (bool, Option<Msg>) {
+        let (consumed, msg) = self.tail.handle_overlay_event(state, rect, event, ctx);
+        if consumed {
+            return (true, msg);
+        }
+        self.head.handle_items_overlay_event(state, rect, event, ctx)
+    }
+}
+
+macro_rules! impl_carousel_tuple {
+    ($count:expr => $(($idx:tt, $T:ident)),+) => {
+        impl<State, Msg, $($T),+> CarouselItems<State, Msg> for ($($T,)+)
+        where
+            $($T: Widget<State, Msg>,)+
+        {
+            fn item_count(&self) -> usize {
+                $count
+            }
+
+            fn item_focus_count(&self, index: usize, state: &State) -> usize {
+                match index {
+                    $($idx => self.$idx.focus_count(state),)+
+                    _ => 0,
+                }
+            }
+
+            fn render_item<R: Renderer>(
+                &mut self,
+                index: usize,
+                state: &State,
+                rect: Rect,
+                ctx: &mut RenderCtx<'_, '_, R>,
+            ) -> Result<(), R::Error> {
+                match index {
+                    $($idx => self.$idx.render(state, rect, ctx),)+
+                    _ => Ok(()),
+                }
+            }
+
+            fn handle_item_event(
+                &mut self,
+                index: usize,
+                state: &mut State,
+                rect: Rect,
+                event: UiEvent,
+                ctx: &mut EventCtx<'_>,
+            ) -> Option<Msg> {
+                match index {
+                    $($idx => self.$idx.handle_event(state, rect, event, ctx),)+
+                    _ => None,
+                }
+            }
+
+            fn tick_items(&mut self, dt_ms: u32) -> bool {
+                let mut active = false;
+                $(
+                    if self.$idx.tick(dt_ms) {
+                        active = true;
+                    }
+                )+
+                active
+            }
+
+            fn render_items_overlay<R: Renderer>(
+                &mut self,
+                state: &State,
+                rect: Rect,
+                ctx: &mut RenderCtx<'_, '_, R>,
+            ) -> Result<(), R::Error> {
+                $(self.$idx.render_overlay(state, rect, ctx)?;)+
+                Ok(())
+            }
+
+            fn handle_items_overlay_event(
+                &mut self,
+                state: &mut State,
+                rect: Rect,
+                event: UiEvent,
+                ctx: &mut EventCtx<'_>,
+            ) -> (bool, Option<Msg>) {
+                $(
+                    let (consumed, msg) = self.$idx.handle_overlay_event(state, rect, event, ctx);
+                    if consumed {
+                        return (true, msg);
+                    }
+                )+
+                (false, None)
+            }
+        }
+    };
+}
+
+impl_carousel_tuple!(1 => (0, W0));
+impl_carousel_tuple!(2 => (0, W0), (1, W1));
+impl_carousel_tuple!(3 => (0, W0), (1, W1), (2, W2));
+impl_carousel_tuple!(4 => (0, W0), (1, W1), (2, W2), (3, W3));
+impl_carousel_tuple!(5 => (0, W0), (1, W1), (2, W2), (3, W3), (4, W4));
+impl_carousel_tuple!(6 => (0, W0), (1, W1), (2, W2), (3, W3), (4, W4), (5, W5));
+impl_carousel_tuple!(7 => (0, W0), (1, W1), (2, W2), (3, W3), (4, W4), (5, W5), (6, W6));
+impl_carousel_tuple!(8 => (0, W0), (1, W1), (2, W2), (3, W3), (4, W4), (5, W5), (6, W6), (7, W7));
+impl_carousel_tuple!(9 => (0, W0), (1, W1), (2, W2), (3, W3), (4, W4), (5, W5), (6, W6), (7, W7), (8, W8));
+impl_carousel_tuple!(10 => (0, W0), (1, W1), (2, W2), (3, W3), (4, W4), (5, W5), (6, W6), (7, W7), (8, W8), (9, W9));
+impl_carousel_tuple!(11 => (0, W0), (1, W1), (2, W2), (3, W3), (4, W4), (5, W5), (6, W6), (7, W7), (8, W8), (9, W9), (10, W10));
+impl_carousel_tuple!(12 => (0, W0), (1, W1), (2, W2), (3, W3), (4, W4), (5, W5), (6, W6), (7, W7), (8, W8), (9, W9), (10, W10), (11, W11));
+
+/// Generic magnetic scaling and fading carousel container.
+///
+/// Holds arbitrary `Widget` children (such as `Column`, `Image`, `RingGauge`, `Switch`, or `Button`)
+/// and handles horizontal dragging, snap-to-center easing, dynamic scaling, and `push_opacity` fading.
+pub struct Carousel<State, Msg, Items = EmptyChildren> {
+    items: Items,
+    card_w: u16,
+    card_h: u16,
+    slot_step: u16,
+    side_scale_permille: u16,
+    side_opacity: u8,
+    show_dots: bool,
+    on_change: Option<fn(usize) -> Msg>,
+    on_change_state: Option<fn(&mut State, usize)>,
+    pos_fp: Animated<i32>,
+    dragging: bool,
+    drag_start_fp: i32,
+    style: Style,
+}
+
+impl<State, Msg> Carousel<State, Msg, EmptyChildren> {
+    /// Creates an empty magnetic carousel container (add children via `.child(...)` or `.children((...))`).
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            items: EmptyChildren,
+            card_w: 146,
+            card_h: 168,
+            slot_step: 144,
+            side_scale_permille: 780,
+            side_opacity: 130,
+            show_dots: true,
+            on_change: None,
+            on_change_state: None,
+            pos_fp: Animated::new(0, 260, Easing::EaseOutCubic),
+            dragging: false,
+            drag_start_fp: 0,
+            style: Style::new(),
+        }
+    }
+}
+
+impl<State, Msg> Default for Carousel<State, Msg, EmptyChildren> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<State, Msg, Items> Carousel<State, Msg, Items> {
+    /// Appends a child card widget (compile-time static composition, zero heap allocation).
+    #[must_use]
+    pub fn child<W>(self, widget: W) -> Carousel<State, Msg, ChildPair<Items, W>> {
+        Carousel {
+            items: ChildPair {
+                head: self.items,
+                tail: widget,
+            },
+            card_w: self.card_w,
+            card_h: self.card_h,
+            slot_step: self.slot_step,
+            side_scale_permille: self.side_scale_permille,
+            side_opacity: self.side_opacity,
+            show_dots: self.show_dots,
+            on_change: self.on_change,
+            on_change_state: self.on_change_state,
+            pos_fp: self.pos_fp,
+            dragging: self.dragging,
+            drag_start_fp: self.drag_start_fp,
+            style: self.style,
+        }
+    }
+
+    /// Sets a tuple of 1–12 heterogeneous child widgets (e.g., `.children((card1, card2, card3))`).
+    #[must_use]
+    pub fn children<T>(self, items: T) -> Carousel<State, Msg, T> {
+        Carousel {
+            items,
+            card_w: self.card_w,
+            card_h: self.card_h,
+            slot_step: self.slot_step,
+            side_scale_permille: self.side_scale_permille,
+            side_opacity: self.side_opacity,
+            show_dots: self.show_dots,
+            on_change: self.on_change,
+            on_change_state: self.on_change_state,
+            pos_fp: self.pos_fp,
+            dragging: self.dragging,
+            drag_start_fp: self.drag_start_fp,
+            style: self.style,
+        }
+    }
+
+    /// Sets the base width and height of the centered primary card.
+    #[must_use]
+    pub const fn card_size(mut self, width: Px, height: Px) -> Self {
+        self.card_w = if width.0 < 32 { 32 } else { width.0 };
+        self.card_h = if height.0 < 32 { 32 } else { height.0 };
+        self
+    }
+
+    /// Sets the horizontal spacing between adjacent card centers.
+    #[must_use]
+    pub const fn slot_step(mut self, step: Px) -> Self {
+        self.slot_step = if step.0 < 16 { 16 } else { step.0 };
+        self
+    }
+
+    /// Sets the scale factor of adjacent side cards in permille (default `780`, i.e., 78%).
+    #[must_use]
+    pub const fn side_scale(mut self, permille: u16) -> Self {
+        self.side_scale_permille = if permille > 1000 {
+            1000
+        } else if permille < 400 {
+            400
+        } else {
+            permille
+        };
+        self
+    }
+
+    /// Sets the opacity of adjacent side cards (`0..=255`, default `130`).
+    #[must_use]
+    pub const fn side_opacity(mut self, alpha: u8) -> Self {
+        self.side_opacity = alpha;
+        self
+    }
+
+    /// Controls whether bottom dynamic pill indicator dots are shown (enabled by default).
+    #[must_use]
+    pub const fn show_dots(mut self, show: bool) -> Self {
+        self.show_dots = show;
+        self
+    }
+
+    /// Binds a strongly-typed message emitted when the centered card index changes.
+    #[must_use]
+    pub const fn on_change(mut self, f: fn(usize) -> Msg) -> Self {
+        self.on_change = Some(f);
+        self
+    }
+
+    /// Binds a callback that mutates `&mut State` when the centered card index changes.
+    #[must_use]
+    pub const fn on_change_state(mut self, f: fn(&mut State, usize)) -> Self {
+        self.on_change_state = Some(f);
+        self
+    }
+
+    fn calc_card_geometry(&self, content: Rect, idx: usize, cur_fp: i32) -> (Rect, i32, u8) {
+        let dots_h = if self.show_dots { 20u32 } else { 0u32 };
+        let center_x = content.left().saturating_add((content.size.width / 2) as i32);
+        let center_y = content
+            .top()
+            .saturating_add((content.size.height.saturating_sub(dots_h) / 2) as i32);
+
+        let rel_fp = (idx as i32).saturating_mul(1000).saturating_sub(cur_fp);
+        let abs_dist = rel_fp.abs();
+
+        let side_s = i32::from(self.side_scale_permille);
+        let drop_s = 1000i32.saturating_sub(side_s);
+        let scale = if abs_dist <= 1000 {
+            1000 - (abs_dist * drop_s) / 1000
+        } else {
+            (side_s - ((abs_dist - 1000) * drop_s) / 1000).max(480)
+        };
+
+        let side_a = i32::from(self.side_opacity);
+        let drop_a = 255i32.saturating_sub(side_a);
+        let alpha = if abs_dist <= 1000 {
+            (255 - (abs_dist * drop_a) / 1000).clamp(0, 255) as u8
+        } else {
+            (side_a - ((abs_dist - 1000) * side_a) / 1200).clamp(24, 255) as u8
+        };
+
+        let x_offset = (rel_fp * i32::from(self.slot_step)) / 1000;
+        let cw = ((i32::from(self.card_w) * scale) / 1000).max(24) as u32;
+        let ch = ((i32::from(self.card_h) * scale) / 1000).max(24) as u32;
+        let cx = center_x.saturating_add(x_offset);
+
+        let rect = Rect::new(
+            cx.saturating_sub((cw / 2) as i32),
+            center_y.saturating_sub((ch / 2) as i32),
+            cw,
+            ch,
+        );
+        (rect, abs_dist, alpha)
+    }
+}
+
+impl<State, Msg, Items: CarouselItems<State, Msg>> Carousel<State, Msg, Items> {
+    fn max_fp(&self) -> i32 {
+        (self.items.item_count().saturating_sub(1) as i32).saturating_mul(1000)
+    }
+
+    /// Returns the index of the card currently closest to center.
+    #[must_use]
+    pub fn active_index(&self) -> usize {
+        let count = self.items.item_count();
+        if count == 0 {
+            return 0;
+        }
+        let fp = self.pos_fp.current().clamp(0, self.max_fp());
+        ((fp.saturating_add(500)) / 1000).clamp(0, count.saturating_sub(1) as i32) as usize
+    }
+
+    fn snap_to(&mut self, state: &mut State, idx: usize) -> Option<Msg> {
+        let count = self.items.item_count();
+        if count == 0 {
+            return None;
+        }
+        let clamped = idx.min(count.saturating_sub(1));
+        self.pos_fp.animate_to((clamped as i32).saturating_mul(1000));
+        if let Some(f) = self.on_change_state {
+            f(state, clamped);
+        }
+        self.on_change.map(|f| f(clamped))
+    }
+}
+
+impl_styled!(Carousel<State, Msg, Items>, style);
+
+impl<State, Msg, Items> Widget<State, Msg> for Carousel<State, Msg, Items>
+where
+    Items: CarouselItems<State, Msg>,
+{
+    fn widget_style(&self) -> &Style {
+        &self.style
+    }
+
+    fn measure(&self, _state: &State, available: Size, _ctx: &LayoutCtx<'_>) -> Size {
+        let dots_h = if self.show_dots { 22u32 } else { 0u32 };
+        let default_h = u32::from(self.card_h)
+            .saturating_add(dots_h)
+            .saturating_add(self.style.padding.vertical());
+        Size::new(
+            self.style
+                .width
+                .resolve(available.width)
+                .unwrap_or(available.width),
+            self.style.height.resolve(available.height).unwrap_or(default_h),
+        )
+    }
+
+    fn focus_count(&self, state: &State) -> usize {
+        if self.style.disabled == Some(true) || self.items.item_count() == 0 {
+            return 0;
+        }
+        let active = self.active_index();
+        1usize.saturating_add(self.items.item_focus_count(active, state))
+    }
+
+    fn render<R: Renderer>(
+        &mut self,
+        state: &State,
+        rect: Rect,
+        ctx: &mut RenderCtx<'_, '_, R>,
+    ) -> Result<(), R::Error> {
+        let inherited = ctx.inherited.inherit(&self.style);
+        let count = self.items.item_count();
+        if !inherited.disabled && count > 0 {
+            let _ = ctx.next_focus_slot(rect);
+        }
+
+        let content = render_box(ctx.renderer, rect, &self.style, ctx.theme)?;
+        if count == 0 || content.is_empty() {
+            return Ok(());
+        }
+
+        let prev_inherited = ctx.inherited;
+        ctx.inherited = inherited;
+        let pushed_clip = ctx.renderer.push_clip(content);
+
+        let cur_fp = self.pos_fp.current();
+        let active_idx = self.active_index();
+
+        // Painter's algorithm: non-generic sort helper avoids monomorphization bloat in Flash per child tuple
+        let mut order: [usize; 16] = [0; 16];
+        let n = count.min(16);
+        sort_carousel_depth_order(&mut order, n, cur_fp);
+
+        for &idx in order.iter().take(n) {
+            let (card_rect, abs_dist, alpha) = self.calc_card_geometry(content, idx, cur_fp);
+            if abs_dist > 2300 || alpha == 0 {
+                continue;
+            }
+
+            let card_clip = ctx.renderer.push_clip(card_rect);
+            let op_pushed = ctx.renderer.push_opacity(alpha);
+
+            if idx == active_idx {
+                self.items.render_item(idx, state, card_rect, ctx)?;
+            } else {
+                // Non-centered cards do not consume global focus slots, keeping strict parity with focus_count()
+                let saved_cursor = ctx.focus_cursor;
+                ctx.focus_cursor = usize::MAX / 2;
+                self.items.render_item(idx, state, card_rect, ctx)?;
+                ctx.focus_cursor = saved_cursor;
+            }
+
+            if op_pushed {
+                ctx.renderer.pop_opacity();
+            }
+            if card_clip {
+                ctx.renderer.pop_clip();
+            }
+        }
+
+        // Bottom dynamic indicator dots (extracted as a non-generic helper so only 1 copy is compiled)
+        if self.show_dots && n > 1 {
+            draw_carousel_dots(
+                ctx.renderer,
+                content,
+                n,
+                cur_fp,
+                ctx.theme.color(ColorToken::Primary),
+                ctx.theme.color(ColorToken::Border),
+            )?;
+        }
+
+        if pushed_clip {
+            ctx.renderer.pop_clip();
+        }
+        ctx.inherited = prev_inherited;
+        Ok(())
+    }
+
+    fn handle_event(
+        &mut self,
+        state: &mut State,
+        rect: Rect,
+        event: UiEvent,
+        ctx: &mut EventCtx<'_>,
+    ) -> Option<Msg> {
+        let inherited = ctx.inherited.inherit(&self.style);
+        let count = self.items.item_count();
+        if inherited.disabled || count == 0 {
+            return None;
+        }
+        let (slot, is_focused) = ctx.next_focus_slot();
+        let content = rect.inset(self.style.padding);
+        let cur_fp = self.pos_fp.current();
+        let active_idx = self.active_index();
+        let (active_rect, _, _) = self.calc_card_geometry(content, active_idx, cur_fp);
+
+        let prev_inherited = ctx.inherited;
+        ctx.inherited = inherited;
+
+        // 1. Give inner widgets of the centered card first chance (e.g., Button / Switch / Slider)
+        let is_drag_event = matches!(
+            event,
+            UiEvent::Pointer(
+                PointerEvent::DragStart { .. }
+                    | PointerEvent::DragMove { .. }
+                    | PointerEvent::DragEnd { .. }
+            )
+        );
+        let child_msg = if !self.dragging || !is_drag_event {
+            self.items
+                .handle_item_event(active_idx, state, active_rect, event, ctx)
+        } else {
+            // Keep focus cursor advancement consistent
+            ctx.focus_cursor = ctx
+                .focus_cursor
+                .saturating_add(self.items.item_focus_count(active_idx, state));
+            None
+        };
+        ctx.inherited = prev_inherited;
+
+        if child_msg.is_some() || ctx.handled {
+            return child_msg;
+        }
+
+        // 2. If unconsumed by children, handle dragging, snapping, side-card click, scroll wheel, and encoder navigation
+        let max_fp = self.max_fp();
+        let step_px = i32::from(self.slot_step).max(16);
+
+        match event {
+            UiEvent::Pointer(PointerEvent::DragStart { start, current }) if content.contains(start) => {
+                ctx.focus.set_current(slot);
+                self.dragging = true;
+                self.drag_start_fp = self.pos_fp.current();
+                let dx = current.x.saturating_sub(start.x);
+                let raw = self.drag_start_fp - (dx * 1000) / step_px;
+                self.pos_fp.snap(raw.clamp(-280, max_fp + 280));
+                ctx.changed = true;
+                ctx.consume();
+                None
+            }
+            UiEvent::Pointer(PointerEvent::DragMove { start, current, .. }) if self.dragging => {
+                let dx = current.x.saturating_sub(start.x);
+                let raw = self.drag_start_fp - (dx * 1000) / step_px;
+                self.pos_fp.snap(raw.clamp(-280, max_fp + 280));
+                ctx.changed = true;
+                ctx.consume();
+                None
+            }
+            UiEvent::Pointer(PointerEvent::DragEnd { total_delta, .. }) if self.dragging => {
+                self.dragging = false;
+                let start_idx = ((self.drag_start_fp + 500) / 1000)
+                    .clamp(0, count.saturating_sub(1) as i32) as usize;
+                let target_idx = if total_delta.x < -36 {
+                    start_idx.saturating_add(1)
+                } else if total_delta.x > 36 {
+                    start_idx.saturating_sub(1)
+                } else {
+                    self.active_index()
+                };
+                ctx.changed = true;
+                ctx.consume();
+                self.snap_to(state, target_idx)
+            }
+            UiEvent::Pointer(PointerEvent::PressUp(_) | PointerEvent::Cancel) if self.dragging => {
+                self.dragging = false;
+                let idx = self.active_index();
+                ctx.changed = true;
+                ctx.consume();
+                self.snap_to(state, idx)
+            }
+            // Clicking a left/right side card snaps it to center
+            UiEvent::Pointer(PointerEvent::Click(pos))
+                if content.contains(pos) && !active_rect.contains(pos) =>
+            {
+                ctx.focus.set_current(slot);
+                let cx = content.left().saturating_add((content.size.width / 2) as i32);
+                let next = if pos.x > cx {
+                    active_idx.saturating_add(1)
+                } else {
+                    active_idx.saturating_sub(1)
+                };
+                ctx.changed = true;
+                ctx.consume();
+                self.snap_to(state, next)
+            }
+            UiEvent::Pointer(PointerEvent::Scroll(delta)) if delta != 0 => {
+                let next = if delta > 0 {
+                    active_idx.saturating_add(1)
+                } else {
+                    active_idx.saturating_sub(1)
+                };
+                ctx.changed = true;
+                ctx.consume();
+                self.snap_to(state, next)
+            }
+            UiEvent::Nav(NavEvent::Confirm) if is_focused => {
+                if ctx.focus.is_editing() {
+                    ctx.focus.exit_edit();
+                } else {
+                    ctx.focus.enter_edit();
+                }
+                ctx.changed = true;
+                None
+            }
+            UiEvent::Nav(NavEvent::Back) if is_focused && ctx.focus.is_editing() => {
+                ctx.focus.exit_edit();
+                ctx.changed = true;
+                None
+            }
+            UiEvent::Nav(NavEvent::Adjust(delta)) if delta != 0 => {
+                let next = (active_idx as i32 + i32::from(delta))
+                    .clamp(0, count.saturating_sub(1) as i32) as usize;
+                ctx.changed = true;
+                self.snap_to(state, next)
+            }
+            _ => None,
+        }
+    }
+
+    fn tick(&mut self, dt_ms: u32) -> bool {
+        let a = self.pos_fp.tick(dt_ms);
+        let b = self.items.tick_items(dt_ms);
+        a || b
+    }
+
+    fn render_overlay<R: Renderer>(
+        &mut self,
+        state: &State,
+        rect: Rect,
+        ctx: &mut RenderCtx<'_, '_, R>,
+    ) -> Result<(), R::Error> {
+        self.items.render_items_overlay(state, rect, ctx)
+    }
+
+    fn handle_overlay_event(
+        &mut self,
+        state: &mut State,
+        rect: Rect,
+        event: UiEvent,
+        ctx: &mut EventCtx<'_>,
+    ) -> (bool, Option<Msg>) {
+        self.items
+            .handle_items_overlay_event(state, rect, event, ctx)
+    }
+}
+
+/// Non-generic painter's-algorithm depth sort (descending distance from center to avoid per-combination monomorphization).
+fn sort_carousel_depth_order(order: &mut [usize; 16], n: usize, cur_fp: i32) {
+    for (i, slot) in order.iter_mut().take(n).enumerate() {
+        *slot = i;
+    }
+    for i in 1..n {
+        let key = order.get(i).copied().unwrap_or(0);
+        let key_dist = ((key as i32) * 1000 - cur_fp).abs();
+        let mut j = i;
+        while j > 0 {
+            let prev = order.get(j - 1).copied().unwrap_or(0);
+            let prev_dist = ((prev as i32) * 1000 - cur_fp).abs();
+            if prev_dist < key_dist {
+                if let Some(dst) = order.get_mut(j) {
+                    *dst = prev;
+                }
+                j -= 1;
+            } else {
+                break;
+            }
+        }
+        if let Some(dst) = order.get_mut(j) {
+            *dst = key;
+        }
+    }
+}
+
+/// Non-generic helper for drawing bottom pill indicator dots.
+fn draw_carousel_dots<R: Renderer>(
+    renderer: &mut R,
+    content: Rect,
+    n: usize,
+    cur_fp: i32,
+    primary: Color,
+    muted: Color,
+) -> Result<(), R::Error> {
+    let center_x = content.left().saturating_add((content.size.width / 2) as i32);
+    let dot_y = content.bottom().saturating_sub(10);
+    let total_w = (n as u32).saturating_mul(14).saturating_add(10);
+    let mut dx = center_x.saturating_sub((total_w / 2) as i32);
+
+    for i in 0..n {
+        let d = ((i as i32) * 1000 - cur_fp).abs().min(1000);
+        let pill_w = (6 + ((1000 - d) * 14) / 1000) as u32;
+        let t = (((1000 - d) * 255) / 1000) as u8;
+        let dot_c = Color::blend(muted, primary, t);
+        renderer.draw_rounded_rect(Rect::new(dx, dot_y, pill_w, 6), 3, Some(dot_c), None)?;
+        dx = dx.saturating_add(pill_w as i32).saturating_add(6);
+    }
+    Ok(())
+}
