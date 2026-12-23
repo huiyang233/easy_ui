@@ -5,8 +5,8 @@ use crate::app::perf::{FpsCounter, render_perf_overlay};
 use crate::app::perf::{PerfOverlayConfig, PerfStats};
 use crate::geometry::{Point, Rect, Size};
 use crate::input::{
-    FocusManager, FocusRingStyle, GestureConfig, GestureRecognizer, InputMapper, NavEvent,
-    PointerEvent, RawInput, UiEvent,
+    FocusManager, FocusRingStyle, GestureConfig, GestureRecognizer, InputMapper, KeyState,
+    NavEvent, PointerEvent, RawInput, UiEvent,
 };
 use crate::layout::{EventCtx, RenderCtx};
 use crate::render::{BuiltinFont, ClippedRenderer, DirtyRegion, FontProvider, Renderer};
@@ -235,7 +235,26 @@ impl<Root, F: FontProvider> App<Root, F> {
             return result;
         }
 
+        if let RawInput::Key {
+            state: KeyState::Up,
+            ..
+        } = input
+        {
+            self.gesture.on_nav_key_up();
+            return None;
+        }
+
+        let is_key_down = matches!(
+            input,
+            RawInput::Key {
+                state: KeyState::Down,
+                ..
+            }
+        );
         let event = mapper.map(input)?;
+        if is_key_down && let UiEvent::Nav(nav) = event {
+            self.gesture.on_nav_key_down(nav);
+        }
         self.handle_event(state, event)
     }
 
@@ -342,10 +361,14 @@ impl<Root, F: FontProvider> App<Root, F> {
     }
 
     /// Advances global animations (also updates FPS when `perf-overlay` is enabled).
+    ///
+    /// When only the sliding focus ring moves, marks only the union of previous and current ring
+    /// bounds dirty instead of forcing a full-screen redraw.
     pub fn tick<State, Msg>(&mut self, dt_ms: u32) -> bool
     where
         Root: Widget<State, Msg>,
     {
+        let prev_ring = self.focus.active_ring_rect();
         let focus_moved = self.focus.tick(dt_ms);
         let tree_moved = self.root.tick(dt_ms);
         #[cfg(feature = "perf-overlay")]
@@ -359,8 +382,28 @@ impl<Root, F: FontProvider> App<Root, F> {
         #[cfg(not(feature = "perf-overlay"))]
         let perf_dirty = false;
 
-        if focus_moved || tree_moved || perf_dirty {
+        if tree_moved || perf_dirty {
             self.dirty_region.mark_full();
+            true
+        } else if focus_moved {
+            let pad = match self.focus_ring {
+                FocusRingStyle::Outline { offset, width, .. } => {
+                    i32::from(offset).max(0).saturating_add(i32::from(width)).saturating_add(2)
+                }
+                FocusRingStyle::None => 0,
+            };
+            let mut marked = false;
+            if let Some(r) = prev_ring {
+                self.dirty_region.mark_rect(inflate_rect(r, pad));
+                marked = true;
+            }
+            if let Some(r) = self.focus.active_ring_rect() {
+                self.dirty_region.mark_rect(inflate_rect(r, pad));
+                marked = true;
+            }
+            if !marked {
+                self.dirty_region.mark_full();
+            }
             true
         } else {
             false
@@ -539,4 +582,15 @@ impl<Root, F: FontProvider> App<Root, F> {
 
         Ok(())
     }
+}
+
+#[inline]
+const fn inflate_rect(r: Rect, pad: i32) -> Rect {
+    let p = if pad < 0 { 0 } else { pad };
+    Rect::new(
+        r.origin.x.saturating_sub(p),
+        r.origin.y.saturating_sub(p),
+        r.size.width.saturating_add((p as u32).saturating_mul(2)),
+        r.size.height.saturating_add((p as u32).saturating_mul(2)),
+    )
 }

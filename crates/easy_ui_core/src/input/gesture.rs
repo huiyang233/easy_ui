@@ -1,7 +1,7 @@
 //! Zero-allocation gesture and long-press recognition state machine (Click / LongPress / Repeat / Drag / Swipe / Cancel).
 
 use crate::geometry::Point;
-use crate::input::events::{PointerEvent, SwipeDirection, TouchState, UiEvent};
+use crate::input::events::{NavEvent, PointerEvent, SwipeDirection, TouchState, UiEvent};
 
 /// Gesture recognition threshold configuration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,7 +66,7 @@ impl EventBatch {
     }
 }
 
-/// Zero-allocation touch gesture and long-press recognizer state machine.
+/// Zero-allocation touch gesture, long-press, and key-hold auto-repeat recognizer state machine.
 #[derive(Clone, Copy, Debug)]
 pub struct GestureRecognizer {
     config: GestureConfig,
@@ -77,6 +77,10 @@ pub struct GestureRecognizer {
     long_pressed: bool,
     elapsed_ms: u32,
     repeat_acc_ms: u32,
+    held_nav: Option<NavEvent>,
+    key_elapsed_ms: u32,
+    key_repeat_acc_ms: u32,
+    key_repeating: bool,
 }
 
 impl Default for GestureRecognizer {
@@ -98,7 +102,33 @@ impl GestureRecognizer {
             long_pressed: false,
             elapsed_ms: 0,
             repeat_acc_ms: 0,
+            held_nav: None,
+            key_elapsed_ms: 0,
+            key_repeat_acc_ms: 0,
+            key_repeating: false,
         }
+    }
+
+    /// Starts tracking a held navigation key (`Prev` / `Next` / `Adjust`) for continuous auto-repeat.
+    pub fn on_nav_key_down(&mut self, nav: NavEvent) {
+        if matches!(nav, NavEvent::Prev | NavEvent::Next | NavEvent::Adjust(_)) {
+            if self.held_nav != Some(nav) {
+                self.held_nav = Some(nav);
+                self.key_elapsed_ms = 0;
+                self.key_repeat_acc_ms = 0;
+                self.key_repeating = false;
+            }
+        } else {
+            self.on_nav_key_up();
+        }
+    }
+
+    /// Stops any active navigation key auto-repeat (called on key release).
+    pub fn on_nav_key_up(&mut self) {
+        self.held_nav = None;
+        self.key_elapsed_ms = 0;
+        self.key_repeat_acc_ms = 0;
+        self.key_repeating = false;
     }
 
     /// Updates the gesture configuration.
@@ -217,32 +247,58 @@ impl GestureRecognizer {
         batch
     }
 
-    /// Advances the hold timer to emit `LongPress` and `LongPressRepeat` events.
+    /// Advances touch hold and key-hold timers to emit `LongPress`, `LongPressRepeat`,
+    /// and continuous navigation auto-repeat (`NavEvent::Prev` / `Next` / `Adjust`) events.
     #[must_use]
     pub fn tick(&mut self, dt_ms: u32) -> EventBatch {
         let mut batch = EventBatch::new();
-        if !self.pressed || self.dragging {
-            return batch;
-        }
-        self.elapsed_ms = self.elapsed_ms.saturating_add(dt_ms);
 
-        if !self.long_pressed {
-            if self.elapsed_ms >= self.config.long_press_ms {
-                self.long_pressed = true;
-                self.repeat_acc_ms = 0;
-                batch.push(UiEvent::Pointer(PointerEvent::LongPress(self.last_pos)));
-            }
-        } else if self.config.repeat_interval_ms > 0 {
-            self.repeat_acc_ms = self.repeat_acc_ms.saturating_add(dt_ms);
-            if self.repeat_acc_ms >= self.config.repeat_interval_ms {
-                self.repeat_acc_ms = self
-                    .repeat_acc_ms
-                    .saturating_sub(self.config.repeat_interval_ms);
-                batch.push(UiEvent::Pointer(PointerEvent::LongPressRepeat(
-                    self.last_pos,
-                )));
+        // 1. Touch long-press / repeat
+        if self.pressed && !self.dragging {
+            self.elapsed_ms = self.elapsed_ms.saturating_add(dt_ms);
+
+            if !self.long_pressed {
+                if self.elapsed_ms >= self.config.long_press_ms {
+                    self.long_pressed = true;
+                    self.repeat_acc_ms = 0;
+                    batch.push(UiEvent::Pointer(PointerEvent::LongPress(self.last_pos)));
+                }
+            } else if self.config.repeat_interval_ms > 0 {
+                self.repeat_acc_ms = self.repeat_acc_ms.saturating_add(dt_ms);
+                if self.repeat_acc_ms >= self.config.repeat_interval_ms {
+                    self.repeat_acc_ms = self
+                        .repeat_acc_ms
+                        .saturating_sub(self.config.repeat_interval_ms);
+                    batch.push(UiEvent::Pointer(PointerEvent::LongPressRepeat(
+                        self.last_pos,
+                    )));
+                }
             }
         }
+
+        // 2. Physical key-hold continuous navigation / adjustment auto-repeat
+        if let Some(nav) = self.held_nav
+            && self.config.repeat_interval_ms > 0
+        {
+            let delay_ms = self.config.long_press_ms.saturating_mul(7) / 10;
+            self.key_elapsed_ms = self.key_elapsed_ms.saturating_add(dt_ms);
+            if !self.key_repeating {
+                if self.key_elapsed_ms >= delay_ms {
+                    self.key_repeating = true;
+                    self.key_repeat_acc_ms = 0;
+                    batch.push(UiEvent::Nav(nav));
+                }
+            } else {
+                self.key_repeat_acc_ms = self.key_repeat_acc_ms.saturating_add(dt_ms);
+                if self.key_repeat_acc_ms >= self.config.repeat_interval_ms {
+                    self.key_repeat_acc_ms = self
+                        .key_repeat_acc_ms
+                        .saturating_sub(self.config.repeat_interval_ms);
+                    batch.push(UiEvent::Nav(nav));
+                }
+            }
+        }
+
         batch
     }
 

@@ -416,6 +416,7 @@ fn build_root() -> impl Widget<DeviceState, Msg> {
 struct Runner<Root> {
     window: Option<Rc<Window>>,
     surface: Option<Surface<Rc<Window>, Rc<Window>>>,
+    framebuffer: Vec<u32>,
     app: App<Root, SimFont>,
     state: DeviceState,
     mapper: DefaultInputMapper,
@@ -455,9 +456,17 @@ impl<Root: Widget<DeviceState, Msg>> Runner<Root> {
         let Ok(mut buffer) = surface.buffer_mut() else {
             return;
         };
+        let len = (w.get() as usize).saturating_mul(h.get() as usize);
+        if self.framebuffer.len() != len {
+            self.framebuffer.resize(len, 0);
+            self.app.mark_dirty();
+        }
 
-        let mut renderer = Rgb32Framebuffer::new(&mut buffer, w.get(), h.get());
+        let mut renderer = Rgb32Framebuffer::new(&mut self.framebuffer, w.get(), h.get());
         let Ok(flushed) = self.app.render_dirty(&self.state, &mut renderer);
+        if buffer.len() == self.framebuffer.len() {
+            buffer.copy_from_slice(&self.framebuffer);
+        }
         let bbox = flushed.bounding_box(Size::new(w.get(), h.get()));
         if !bbox.is_empty() {
             self.state.dirty_summary = format!(
@@ -662,6 +671,7 @@ fn main() {
     let mut runner = Runner {
         window: None,
         surface: None,
+        framebuffer: Vec::new(),
         app,
         state: DeviceState {
             nav: NavStack::new(Route::Home),

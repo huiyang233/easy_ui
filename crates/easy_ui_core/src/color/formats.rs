@@ -176,8 +176,10 @@ impl Rgb565 {
         (self.0 & 0x1F) as u8
     }
 
-    /// Pure integer alpha blending directly in 16-bit RGB565 (zero-division bitshift rounding for maximum MCU throughput).
+    /// Pure integer alpha blending directly in 16-bit RGB565 using 32-bit SWAR packing
+    /// (`00000gggggg00000rrrrr000000bbbbb`, zero branches, blends all 3 channels in parallel).
     #[must_use]
+    #[inline]
     pub const fn blend(bg: Self, fg: Self, alpha: u8) -> Self {
         if alpha == 0 {
             return bg;
@@ -185,18 +187,12 @@ impl Rgb565 {
         if alpha == 255 {
             return fg;
         }
-        let a = alpha as u32;
-        let inv = 255u32.saturating_sub(a);
-        let rv = (fg.r5() as u32) * a + (bg.r5() as u32) * inv + 128;
-        let gv = (fg.g6() as u32) * a + (bg.g6() as u32) * inv + 128;
-        let bv = (fg.b5() as u32) * a + (bg.b5() as u32) * inv + 128;
-        let r = ((rv + (rv >> 8)) >> 8) as u16;
-        let g = ((gv + (gv >> 8)) >> 8) as u16;
-        let b = ((bv + (bv >> 8)) >> 8) as u16;
-        let r = if r > 31 { 31 } else { r };
-        let g = if g > 63 { 63 } else { g };
-        let b = if b > 31 { 31 } else { b };
-        Self((r << 11) | (g << 5) | b)
+        let a = (alpha as u32 + 4) >> 3; // 0..=32
+        let inv = 32 - a;
+        let bg32 = ((bg.0 as u32) | ((bg.0 as u32) << 16)) & 0x07E0_F81F;
+        let fg32 = ((fg.0 as u32) | ((fg.0 as u32) << 16)) & 0x07E0_F81F;
+        let res = ((fg32 * a + bg32 * inv) >> 5) & 0x07E0_F81F;
+        Self((res | (res >> 16)) as u16)
     }
 }
 

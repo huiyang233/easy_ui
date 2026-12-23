@@ -310,6 +310,7 @@ pub struct Carousel<State, Msg, Items = EmptyChildren> {
     side_opacity: u8,
     show_dots: bool,
     direct_nav: bool,
+    loop_scroll: bool,
     on_change: Option<fn(usize) -> Msg>,
     on_change_state: Option<fn(&mut State, usize)>,
     on_activate: Option<fn(usize) -> Msg>,
@@ -332,6 +333,7 @@ impl<State, Msg> Carousel<State, Msg, EmptyChildren> {
             side_opacity: 130,
             show_dots: true,
             direct_nav: false,
+            loop_scroll: true,
             on_change: None,
             on_change_state: None,
             on_activate: None,
@@ -365,6 +367,7 @@ impl<State, Msg, Items> Carousel<State, Msg, Items> {
             side_opacity: self.side_opacity,
             show_dots: self.show_dots,
             direct_nav: self.direct_nav,
+            loop_scroll: self.loop_scroll,
             on_change: self.on_change,
             on_change_state: self.on_change_state,
             on_activate: self.on_activate,
@@ -387,6 +390,7 @@ impl<State, Msg, Items> Carousel<State, Msg, Items> {
             side_opacity: self.side_opacity,
             show_dots: self.show_dots,
             direct_nav: self.direct_nav,
+            loop_scroll: self.loop_scroll,
             on_change: self.on_change,
             on_change_state: self.on_change_state,
             on_activate: self.on_activate,
@@ -448,6 +452,13 @@ impl<State, Msg, Items> Carousel<State, Msg, Items> {
         self
     }
 
+    /// Enables or disables seamless circular wrap-around looping (enabled by default).
+    #[must_use]
+    pub const fn loop_scroll(mut self, enabled: bool) -> Self {
+        self.loop_scroll = enabled;
+        self
+    }
+
     /// Binds a strongly-typed message emitted when the centered card is activated
     /// (via `Confirm` in [`Self::direct_nav`] mode, or clicking the centered card).
     #[must_use]
@@ -470,14 +481,20 @@ impl<State, Msg, Items> Carousel<State, Msg, Items> {
         self
     }
 
-    fn calc_card_geometry(&self, content: Rect, idx: usize, cur_fp: i32) -> (Rect, i32, u8) {
+    fn calc_card_geometry(
+        &self,
+        content: Rect,
+        idx: usize,
+        count: usize,
+        cur_fp: i32,
+    ) -> (Rect, i32, u8) {
         let dots_h = if self.show_dots { 20u32 } else { 0u32 };
         let center_x = content.left().saturating_add((content.size.width / 2) as i32);
         let center_y = content
             .top()
             .saturating_add((content.size.height.saturating_sub(dots_h) / 2) as i32);
 
-        let rel_fp = (idx as i32).saturating_mul(1000).saturating_sub(cur_fp);
+        let rel_fp = circular_rel_fp(idx, cur_fp, count, self.loop_scroll);
         let abs_dist = rel_fp.abs();
 
         let side_s = i32::from(self.side_scale_permille);
@@ -523,21 +540,40 @@ impl<State, Msg, Items: CarouselItems<State, Msg>> Carousel<State, Msg, Items> {
         if count == 0 {
             return 0;
         }
-        let fp = self.pos_fp.current().clamp(0, self.max_fp());
-        ((fp.saturating_add(500)) / 1000).clamp(0, count.saturating_sub(1) as i32) as usize
+        if self.loop_scroll && count > 1 {
+            let slot = (self.pos_fp.current().saturating_add(500)).div_euclid(1000);
+            slot.rem_euclid(count as i32) as usize
+        } else {
+            let fp = self.pos_fp.current().clamp(0, self.max_fp());
+            ((fp.saturating_add(500)) / 1000).clamp(0, count.saturating_sub(1) as i32) as usize
+        }
     }
 
-    fn snap_to(&mut self, state: &mut State, idx: usize) -> Option<Msg> {
+    fn snap_to_slot(&mut self, state: &mut State, slot: i32) -> Option<Msg> {
         let count = self.items.item_count();
         if count == 0 {
             return None;
         }
-        let clamped = idx.min(count.saturating_sub(1));
-        self.pos_fp.animate_to((clamped as i32).saturating_mul(1000));
+        let (target_slot, logical_idx) = if self.loop_scroll && count > 1 {
+            (slot, slot.rem_euclid(count as i32) as usize)
+        } else {
+            let clamped = slot.clamp(0, count.saturating_sub(1) as i32);
+            (clamped, clamped as usize)
+        };
+        self.pos_fp.animate_to(target_slot.saturating_mul(1000));
         if let Some(f) = self.on_change_state {
-            f(state, clamped);
+            f(state, logical_idx);
         }
-        self.on_change.map(|f| f(clamped))
+        self.on_change.map(|f| f(logical_idx))
+    }
+
+    fn step_by(&mut self, state: &mut State, delta: i32) -> Option<Msg> {
+        let count = self.items.item_count();
+        if count == 0 {
+            return None;
+        }
+        let base_slot = (self.pos_fp.target().saturating_add(500)).div_euclid(1000);
+        self.snap_to_slot(state, base_slot.saturating_add(delta))
     }
 }
 
@@ -605,10 +641,10 @@ where
         // Painter's algorithm: non-generic sort helper avoids monomorphization bloat in Flash per child tuple
         let mut order: [usize; 16] = [0; 16];
         let n = count.min(16);
-        sort_carousel_depth_order(&mut order, n, cur_fp);
+        sort_carousel_depth_order(&mut order, n, cur_fp, self.loop_scroll);
 
         for &idx in order.iter().take(n) {
-            let (card_rect, abs_dist, alpha) = self.calc_card_geometry(content, idx, cur_fp);
+            let (card_rect, abs_dist, alpha) = self.calc_card_geometry(content, idx, n, cur_fp);
             if abs_dist > 2300 || alpha == 0 {
                 continue;
             }
@@ -641,6 +677,7 @@ where
                 content,
                 n,
                 cur_fp,
+                self.loop_scroll,
                 ctx.theme.color(ColorToken::Primary),
                 ctx.theme.color(ColorToken::Border),
             )?;
@@ -673,7 +710,7 @@ where
         let content = rect.inset(self.style.padding);
         let cur_fp = self.pos_fp.current();
         let active_idx = self.active_index();
-        let (active_rect, _, _) = self.calc_card_geometry(content, active_idx, cur_fp);
+        let (active_rect, _, _) = self.calc_card_geometry(content, active_idx, count, cur_fp);
 
         let prev_inherited = ctx.inherited;
         ctx.inherited = inherited;
@@ -714,36 +751,45 @@ where
                 self.drag_start_fp = self.pos_fp.current();
                 let dx = current.x.saturating_sub(start.x);
                 let raw = self.drag_start_fp - (dx * 1000) / step_px;
-                self.pos_fp.snap(raw.clamp(-280, max_fp + 280));
+                let snapped = if self.loop_scroll && count > 1 {
+                    raw
+                } else {
+                    raw.clamp(-280, max_fp + 280)
+                };
+                self.pos_fp.snap(snapped);
                 ctx.changed = true;
                 EventResult::Consumed
             }
             UiEvent::Pointer(PointerEvent::DragMove { start, current, .. }) if self.dragging => {
                 let dx = current.x.saturating_sub(start.x);
                 let raw = self.drag_start_fp - (dx * 1000) / step_px;
-                self.pos_fp.snap(raw.clamp(-280, max_fp + 280));
+                let snapped = if self.loop_scroll && count > 1 {
+                    raw
+                } else {
+                    raw.clamp(-280, max_fp + 280)
+                };
+                self.pos_fp.snap(snapped);
                 ctx.changed = true;
                 EventResult::Consumed
             }
             UiEvent::Pointer(PointerEvent::DragEnd { total_delta, .. }) if self.dragging => {
                 self.dragging = false;
-                let start_idx = ((self.drag_start_fp + 500) / 1000)
-                    .clamp(0, count.saturating_sub(1) as i32) as usize;
-                let target_idx = if total_delta.x < -36 {
-                    start_idx.saturating_add(1)
+                let start_slot = (self.drag_start_fp.saturating_add(500)).div_euclid(1000);
+                let target_slot = if total_delta.x < -36 {
+                    start_slot.saturating_add(1)
                 } else if total_delta.x > 36 {
-                    start_idx.saturating_sub(1)
+                    start_slot.saturating_sub(1)
                 } else {
-                    self.active_index()
+                    (self.pos_fp.current().saturating_add(500)).div_euclid(1000)
                 };
                 ctx.changed = true;
-                EventResult::consumed_or_emit(self.snap_to(state, target_idx))
+                EventResult::consumed_or_emit(self.snap_to_slot(state, target_slot))
             }
             UiEvent::Pointer(PointerEvent::PressUp(_) | PointerEvent::Cancel) if self.dragging => {
                 self.dragging = false;
-                let idx = self.active_index();
+                let target_slot = (self.pos_fp.current().saturating_add(500)).div_euclid(1000);
                 ctx.changed = true;
-                EventResult::consumed_or_emit(self.snap_to(state, idx))
+                EventResult::consumed_or_emit(self.snap_to_slot(state, target_slot))
             }
             // Clicking the centered card activates it when `on_activate` is bound
             UiEvent::Pointer(PointerEvent::Click(pos))
@@ -757,30 +803,20 @@ where
             {
                 ctx.focus.set_current(slot);
                 let cx = content.left().saturating_add((content.size.width / 2) as i32);
-                let next = if pos.x > cx {
-                    active_idx.saturating_add(1)
-                } else {
-                    active_idx.saturating_sub(1)
-                };
+                let delta = if pos.x > cx { 1 } else { -1 };
                 ctx.changed = true;
-                EventResult::consumed_or_emit(self.snap_to(state, next))
+                EventResult::consumed_or_emit(self.step_by(state, delta))
             }
             UiEvent::Pointer(PointerEvent::Scroll(delta)) if delta != 0 => {
-                let next = if delta > 0 {
-                    active_idx.saturating_add(1)
-                } else {
-                    active_idx.saturating_sub(1)
-                };
+                let step = if delta > 0 { 1 } else { -1 };
                 ctx.changed = true;
-                EventResult::consumed_or_emit(self.snap_to(state, next))
+                EventResult::consumed_or_emit(self.step_by(state, step))
             }
             _ => match ctx.handle_edit_nav(is_focused, event) {
                 EditNavAction::Handled => EventResult::Consumed,
                 EditNavAction::Adjust(delta) => {
-                    let next = (active_idx as i32 + i32::from(delta))
-                        .clamp(0, count.saturating_sub(1) as i32) as usize;
                     ctx.changed = true;
-                    EventResult::consumed_or_emit(self.snap_to(state, next))
+                    EventResult::consumed_or_emit(self.step_by(state, i32::from(delta)))
                 }
                 EditNavAction::Ignored => EventResult::Ignored,
             },
@@ -789,6 +825,16 @@ where
 
     fn tick(&mut self, dt_ms: u32) -> bool {
         let a = self.pos_fp.tick(dt_ms);
+        if self.loop_scroll && !self.dragging && !a && self.pos_fp.current() == self.pos_fp.target() {
+            let count = self.items.item_count();
+            if count > 1 {
+                let total_fp = (count as i32).saturating_mul(1000);
+                let cur = self.pos_fp.current();
+                if cur < 0 || cur >= total_fp {
+                    self.pos_fp.snap(cur.rem_euclid(total_fp));
+                }
+            }
+        }
         let b = self.items.tick_items(dt_ms);
         a || b
     }
@@ -821,18 +867,15 @@ where
             && !ctx.focus.is_editing()
             && self.items.item_count() > 0
         {
-            let count = self.items.item_count();
             let active_idx = self.active_index();
             match event {
                 UiEvent::Nav(NavEvent::Next) => {
-                    let next = active_idx.saturating_add(1).min(count.saturating_sub(1));
                     ctx.changed = true;
-                    return EventResult::consumed_or_emit(self.snap_to(state, next));
+                    return EventResult::consumed_or_emit(self.step_by(state, 1));
                 }
                 UiEvent::Nav(NavEvent::Prev) => {
-                    let prev = active_idx.saturating_sub(1);
                     ctx.changed = true;
-                    return EventResult::consumed_or_emit(self.snap_to(state, prev));
+                    return EventResult::consumed_or_emit(self.step_by(state, -1));
                 }
                 UiEvent::Nav(NavEvent::Confirm) => {
                     return EventResult::consumed_or_emit(self.on_activate.map(|f| f(active_idx)));
@@ -845,18 +888,32 @@ where
     }
 }
 
+/// Computes signed fixed-point offset (`1000 = 1 card slot`) from `cur_fp` to card `idx`,
+/// wrapping along the shortest circular arc when `loop_scroll` is enabled.
+#[inline]
+const fn circular_rel_fp(idx: usize, cur_fp: i32, count: usize, loop_scroll: bool) -> i32 {
+    let rel = (idx as i32).saturating_mul(1000).saturating_sub(cur_fp);
+    if loop_scroll && count > 1 {
+        let total = (count as i32).saturating_mul(1000);
+        let half = total / 2;
+        (rel.saturating_add(half)).rem_euclid(total).saturating_sub(half)
+    } else {
+        rel
+    }
+}
+
 /// Non-generic painter's-algorithm depth sort (descending distance from center to avoid per-combination monomorphization).
-fn sort_carousel_depth_order(order: &mut [usize; 16], n: usize, cur_fp: i32) {
+fn sort_carousel_depth_order(order: &mut [usize; 16], n: usize, cur_fp: i32, loop_scroll: bool) {
     for (i, slot) in order.iter_mut().take(n).enumerate() {
         *slot = i;
     }
     for i in 1..n {
         let key = order.get(i).copied().unwrap_or(0);
-        let key_dist = ((key as i32) * 1000 - cur_fp).abs();
+        let key_dist = circular_rel_fp(key, cur_fp, n, loop_scroll).abs();
         let mut j = i;
         while j > 0 {
             let prev = order.get(j - 1).copied().unwrap_or(0);
-            let prev_dist = ((prev as i32) * 1000 - cur_fp).abs();
+            let prev_dist = circular_rel_fp(prev, cur_fp, n, loop_scroll).abs();
             if prev_dist < key_dist {
                 if let Some(dst) = order.get_mut(j) {
                     *dst = prev;
@@ -878,6 +935,7 @@ fn draw_carousel_dots<R: Renderer>(
     content: Rect,
     n: usize,
     cur_fp: i32,
+    loop_scroll: bool,
     primary: Color,
     muted: Color,
 ) -> Result<(), R::Error> {
@@ -887,7 +945,7 @@ fn draw_carousel_dots<R: Renderer>(
     let mut dx = center_x.saturating_sub((total_w / 2) as i32);
 
     for i in 0..n {
-        let d = ((i as i32) * 1000 - cur_fp).abs().min(1000);
+        let d = circular_rel_fp(i, cur_fp, n, loop_scroll).abs().min(1000);
         let pill_w = (6 + ((1000 - d) * 14) / 1000) as u32;
         let t = (((1000 - d) * 255) / 1000) as u8;
         let dot_c = Color::blend(muted, primary, t);

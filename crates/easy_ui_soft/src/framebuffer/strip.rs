@@ -256,6 +256,46 @@ impl Renderer for Rgb565StripFramebuffer<'_> {
         Ok(())
     }
 
+    fn fill_rect_alpha(&mut self, rect: Rect, color: Color) -> Result<(), Self::Error> {
+        let alpha = color.alpha();
+        if alpha == 0 || rect.is_empty() {
+            return Ok(());
+        }
+        if alpha == 255 {
+            return self.fill_rect(rect, color);
+        }
+        let band = self.band_rect();
+        let clipped = rect.intersect(band);
+        if clipped.is_empty() {
+            return Ok(());
+        }
+        let fg = color.to_rgb565();
+        let be = self.big_endian;
+        let stride = self.screen_size.width as usize;
+        let x0 = clipped.left() as usize;
+        let x1 = clipped.right() as usize;
+        for y in clipped.top()..clipped.bottom() {
+            let local_y = (y as u32).saturating_sub(self.y_offset) as usize;
+            let row_start = local_y.saturating_mul(stride);
+            let start = row_start.saturating_add(x0);
+            let end = row_start.saturating_add(x1);
+            if let Some(row) = self.buffer.get_mut(start..end) {
+                if be {
+                    for px in row {
+                        let bg = Rgb565(px.swap_bytes());
+                        *px = Rgb565::blend(bg, fg, alpha).0.swap_bytes();
+                    }
+                } else {
+                    for px in row {
+                        *px = Rgb565::blend(Rgb565(*px), fg, alpha).0;
+                    }
+                }
+            }
+        }
+        self.mark_dirty_rect(clipped);
+        Ok(())
+    }
+
     fn draw_grayscale_glyph_clipped(
         &mut self,
         origin: Point,

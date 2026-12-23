@@ -412,12 +412,71 @@ pub trait Renderer {
         let border_color = border.and_then(|(w, c)| if w > 0 { Some(c) } else { None });
         let inner_r = r.saturating_sub(i32::from(bw)).max(0);
 
-        // Exploit 1/8 circle symmetry: 1 distance calculation reused across 8 pixels (87.5% fewer isqrt calls, bit-identical)
+        // Narrow-band SDF + solid horizontal scanline fill:
+        // Interior opaque pixels use `fill_rect` spans (zero isqrt, zero blend_pixel, triggers 8-px burst fills),
+        // while the 1-2px AA/border edge uses exact 256-level SDF (bit-identical to per-pixel SDF).
         #[cfg(not(feature = "fast-shapes"))]
         {
+            let solid_r = if border_color.is_some() { inner_r } else { r };
+            let solid_lim = (i64::from(solid_r) * 256 - 127).max(0);
+            let solid_lim_sq = solid_lim * solid_lim;
+            let outer_lim = i64::from(r) * 256 + 128;
+            let outer_lim_sq = outer_lim * outer_lim;
+            let hollow_lim = (i64::from(inner_r) * 256 - 128).max(0);
+            let hollow_lim_sq = hollow_lim * hollow_lim;
+
             for dy in 0..r {
-                for dx in dy..r {
-                    let dist = circle_sdf_dist_fp(dx, dy);
+                let py = i64::from(dy) * 256 + 128;
+                let py_sq = py * py;
+                if py_sq >= outer_lim_sq {
+                    break;
+                }
+
+                // 1. Fast solid horizontal span for opaque circle interior
+                let start_dx = if let Some(bg) = fill {
+                    if solid_r > 0 && py_sq <= solid_lim_sq {
+                        let max_px = ((solid_lim_sq - py_sq) as u64).isqrt() as i64;
+                        if max_px >= 128 {
+                            let span = (((max_px - 128) / 256) + 1) as i32;
+                            let span_w = (span as u32).saturating_mul(2);
+                            let x0 = center.x.saturating_sub(span);
+                            self.fill_rect(Rect::new(x0, center.y.saturating_add(dy), span_w, 1), bg)?;
+                            self.fill_rect(
+                                Rect::new(
+                                    x0,
+                                    center.y.saturating_sub(1).saturating_sub(dy),
+                                    span_w,
+                                    1,
+                                ),
+                                bg,
+                            )?;
+                            span
+                        } else {
+                            0
+                        }
+                    } else {
+                        0
+                    }
+                } else if inner_r > 0 && py_sq < hollow_lim_sq {
+                    // Hollow ring: skip completely empty interior
+                    let min_px = ((hollow_lim_sq - py_sq) as u64).isqrt() as i64;
+                    if min_px > 128 {
+                        ((min_px - 128) / 256) as i32
+                    } else {
+                        0
+                    }
+                } else {
+                    0
+                };
+
+                // 2. Narrow AA / border band only
+                for dx in start_dx..r {
+                    let px = i64::from(dx) * 256 + 128;
+                    let dist_sq = px * px + py_sq;
+                    if dist_sq >= outer_lim_sq {
+                        break;
+                    }
+                    let dist = (dist_sq as u64).isqrt() as i32;
                     let outer_alpha = sdf_coverage(dist, r);
                     if outer_alpha == 0 {
                         continue;
@@ -438,9 +497,6 @@ pub trait Renderer {
 
                     if alpha > 0 {
                         plot_4_quadrants_blend(self, center, dx, dy, fg, alpha)?;
-                        if dx != dy {
-                            plot_4_quadrants_blend(self, center, dy, dx, fg, alpha)?;
-                        }
                     }
                 }
             }
@@ -1112,16 +1168,6 @@ fn plot_4_quadrants_solid<R: Renderer + ?Sized>(
 const fn corner_sdf_dist_fp(dx: i32, dy: i32, r: i32) -> i32 {
     let px = (r.saturating_sub(dx)).saturating_mul(256).saturating_sub(128) as i64;
     let py = (r.saturating_sub(dy)).saturating_mul(256).saturating_sub(128) as i64;
-    let dist_sq = (px * px + py * py) as u64;
-    dist_sq.isqrt() as i32
-}
-
-/// Computes fixed-point distance from a circle pixel center to the circle center (1 pixel = 256 units, pure integer `isqrt`).
-#[cfg(not(feature = "fast-shapes"))]
-#[inline]
-const fn circle_sdf_dist_fp(dx: i32, dy: i32) -> i32 {
-    let px = dx.saturating_mul(256).saturating_add(128) as i64;
-    let py = dy.saturating_mul(256).saturating_add(128) as i64;
     let dist_sq = (px * px + py * py) as u64;
     dist_sq.isqrt() as i32
 }

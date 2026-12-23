@@ -454,6 +454,7 @@ fn export_screenshots(out_dir: &Path) -> Result<(), String> {
 struct Runner<Root> {
     window: Option<Rc<Window>>,
     surface: Option<Surface<Rc<Window>, Rc<Window>>>,
+    framebuffer: Vec<u32>,
     app: App<Root, SimFont>,
     state: DashboardState,
     mapper: DefaultInputMapper,
@@ -493,8 +494,16 @@ impl<Root: Widget<DashboardState, Msg>> Runner<Root> {
         let Ok(mut buffer) = surface.buffer_mut() else {
             return;
         };
-        let mut renderer = Rgb32Framebuffer::new(&mut buffer, w.get(), h.get());
+        let len = (w.get() as usize).saturating_mul(h.get() as usize);
+        if self.framebuffer.len() != len {
+            self.framebuffer.resize(len, 0);
+            self.app.mark_dirty();
+        }
+        let mut renderer = Rgb32Framebuffer::new(&mut self.framebuffer, w.get(), h.get());
         let Ok(_) = self.app.render_dirty(&self.state, &mut renderer);
+        if buffer.len() == self.framebuffer.len() {
+            buffer.copy_from_slice(&self.framebuffer);
+        }
         let _ = buffer.present();
     }
 }
@@ -592,47 +601,41 @@ impl<Root: Widget<DashboardState, Msg>> ApplicationHandler for Runner<Root> {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
-                if event.state != ElementState::Pressed || event.repeat {
+                if event.repeat {
                     return;
                 }
                 let PhysicalKey::Code(code) = event.physical_key else {
                     return;
                 };
-                match code {
-                    KeyCode::Escape => event_loop.exit(),
-                    KeyCode::ArrowUp => {
-                        let _ = self.app.handle_raw_input(
-                            &mut self.state,
-                            RawInput::Encoder {
-                                delta: -1,
-                                pressed: false,
-                            },
-                            &self.mapper,
-                        );
-                    }
-                    KeyCode::ArrowDown | KeyCode::Tab => {
-                        let _ = self.app.handle_raw_input(
-                            &mut self.state,
-                            RawInput::Encoder {
-                                delta: 1,
-                                pressed: false,
-                            },
-                            &self.mapper,
-                        );
-                    }
-                    KeyCode::Enter | KeyCode::Space => {
-                        if let Some(msg) = self.app.handle_raw_input(
-                            &mut self.state,
-                            RawInput::Encoder {
-                                delta: 0,
-                                pressed: true,
-                            },
-                            &self.mapper,
-                        ) {
-                            self.handle_msg(msg);
-                        }
-                    }
-                    _ => {}
+                if code == KeyCode::Escape && event.state == ElementState::Pressed {
+                    event_loop.exit();
+                    return;
+                }
+                let key_state = match event.state {
+                    ElementState::Pressed => KeyState::Down,
+                    ElementState::Released => KeyState::Up,
+                };
+                let mapped = match code {
+                    KeyCode::ArrowUp => Some(DefaultKey::Up),
+                    KeyCode::ArrowDown => Some(DefaultKey::Down),
+                    KeyCode::ArrowLeft => Some(DefaultKey::Left),
+                    KeyCode::ArrowRight => Some(DefaultKey::Right),
+                    KeyCode::Tab => Some(DefaultKey::Tab),
+                    KeyCode::Enter | KeyCode::Space => Some(DefaultKey::Enter),
+                    KeyCode::Backspace => Some(DefaultKey::Back),
+                    _ => None,
+                };
+                if let Some(key) = mapped
+                    && let Some(msg) = self.app.handle_raw_input(
+                        &mut self.state,
+                        RawInput::Key {
+                            code: key,
+                            state: key_state,
+                        },
+                        &self.mapper,
+                    )
+                {
+                    self.handle_msg(msg);
                 }
             }
             WindowEvent::RedrawRequested => self.render_frame(),
@@ -686,6 +689,7 @@ fn main() {
     let mut runner = Runner {
         window: None,
         surface: None,
+        framebuffer: Vec::new(),
         app,
         state: DashboardState::new(),
         mapper: DefaultInputMapper,

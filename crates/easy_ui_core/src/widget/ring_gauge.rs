@@ -190,6 +190,12 @@ impl<State, Msg, S: StyleRef> Widget<State, Msg> for RingGauge<'_, State, S> {
         let outer_skip_sq = (outer_r + 1) * (outer_r + 1);
         let inner_skip = (inner_r - 1).max(0);
         let inner_skip_sq = inner_skip * inner_skip;
+        #[cfg(not(feature = "fast-shapes"))]
+        let (solid_outer_sq, solid_inner_sq) = {
+            let so = (outer_r - 1).max(0);
+            let si = inner_r + 1;
+            (so * so, si * si)
+        };
         #[cfg(feature = "fast-shapes")]
         let (outer_exact_sq, inner_exact_sq) = (outer_r * outer_r, inner_r * inner_r);
 
@@ -217,6 +223,16 @@ impl<State, Msg, S: StyleRef> Widget<State, Msg> for RingGauge<'_, State, S> {
 
                 #[cfg(not(feature = "fast-shapes"))]
                 {
+                    // Fast path: interior solid ring band (guaranteed alpha == 255, zero isqrt, zero blend)
+                    if d_sq >= solid_inner_sq && d_sq <= solid_outer_sq {
+                        let is_active = sweep_permille >= 1000
+                            || (sweep_permille > 0
+                                && clockwise_permille_from_top(dx, dy) <= sweep_permille);
+                        let color = if is_active { ring_c } else { track_c };
+                        ctx.renderer.draw_pixel(Point::new(px, py), color)?;
+                        continue;
+                    }
+
                     let dist_sq_fp = (d_sq as u64) << 16;
                     let dist_fp = if dist_sq_fp <= u64::from(u32::MAX) {
                         i64::from((dist_sq_fp as u32).isqrt())

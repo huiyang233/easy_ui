@@ -1368,7 +1368,12 @@ fn test_draw_circle_four_quadrant_symmetry() {
             Size::new(64, 64)
         }
 
-        fn fill_rect(&mut self, _rect: Rect, _color: Color) -> Result<(), Self::Error> {
+        fn fill_rect(&mut self, rect: Rect, _color: Color) -> Result<(), Self::Error> {
+            for y in rect.top()..rect.bottom() {
+                for x in rect.left()..rect.right() {
+                    self.record(Point::new(x, y));
+                }
+            }
             Ok(())
         }
 
@@ -2254,4 +2259,74 @@ fn test_batch_static_style_across_widgets_shrinks_ram() {
     let mut app = App::new(static_tree, Theme::dark());
     let mut renderer = MockRenderer::new(200, 120);
     assert!(app.render::<MiniState, (), _>(&state, &mut renderer).is_ok());
+}
+
+
+#[test]
+fn test_carousel_infinite_loop_and_global_key_hold_repeat() {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Msg {
+        Card(usize),
+        Btn(usize),
+    }
+
+    // 1. Carousel wraps seamlessly 0 -> 1 -> 2 -> 0 and 0 -> 2 when loop_scroll is enabled (default)
+    let carousel = Carousel::new()
+        .direct_nav(true)
+        .on_change(Msg::Card)
+        .children((Label::new("Eco"), Label::new("Auto"), Label::new("Turbo")));
+    let mut app = App::new(carousel, Theme::dark());
+    let mut renderer = MockRenderer::new(320, 200);
+    assert!(app.render(&(), &mut renderer).is_ok());
+
+    // Step forward 3 times: 0 -> 1 -> 2 -> 0
+    assert_eq!(app.handle_event(&mut (), UiEvent::Nav(NavEvent::Next)), Some(Msg::Card(1)));
+    assert_eq!(app.handle_event(&mut (), UiEvent::Nav(NavEvent::Next)), Some(Msg::Card(2)));
+    assert_eq!(app.handle_event(&mut (), UiEvent::Nav(NavEvent::Next)), Some(Msg::Card(0)));
+    // Step backward from 0 wraps to 2
+    assert_eq!(app.handle_event(&mut (), UiEvent::Nav(NavEvent::Prev)), Some(Msg::Card(2)));
+    // Settle animation and verify active_index normalized cleanly
+    for _ in 0..30 {
+        let _ = app.tick::<(), Msg>(16);
+    }
+    assert!(app.render(&(), &mut renderer).is_ok());
+
+    // 2. Global key-hold auto-repeat moves focus cursor continuously until KeyState::Up
+    let ui = Column::new().children((
+        Button::new("B0").on_click(Msg::Btn(0)),
+        Button::new("B1").on_click(Msg::Btn(1)),
+        Button::new("B2").on_click(Msg::Btn(2)),
+        Button::new("B3").on_click(Msg::Btn(3)),
+    ));
+    let mut focus_app = App::new(ui, Theme::dark());
+    assert!(focus_app.render(&(), &mut renderer).is_ok());
+    assert_eq!(focus_app.handle_event(&mut (), UiEvent::Nav(NavEvent::Confirm)), Some(Msg::Btn(0)));
+
+    // Press and hold Down key: initial press moves 0 -> 1
+    let _ = focus_app.handle_raw_input(
+        &mut (),
+        RawInput::Key {
+            code: DefaultKey::Down,
+            state: KeyState::Down,
+        },
+        &DefaultInputMapper,
+    );
+    assert_eq!(focus_app.handle_event(&mut (), UiEvent::Nav(NavEvent::Confirm)), Some(Msg::Btn(1)));
+
+    // Hold for 360ms (triggers first repeat: 1 -> 2), then 130ms (second repeat: 2 -> 3)
+    let _ = focus_app.tick_gestures(&mut (), 360);
+    let _ = focus_app.tick_gestures(&mut (), 130);
+    assert_eq!(focus_app.handle_event(&mut (), UiEvent::Nav(NavEvent::Confirm)), Some(Msg::Btn(3)));
+
+    // Release key: subsequent ticks must NOT move focus anymore
+    let _ = focus_app.handle_raw_input(
+        &mut (),
+        RawInput::Key {
+            code: DefaultKey::Down,
+            state: KeyState::Up,
+        },
+        &DefaultInputMapper,
+    );
+    let _ = focus_app.tick_gestures(&mut (), 500);
+    assert_eq!(focus_app.handle_event(&mut (), UiEvent::Nav(NavEvent::Confirm)), Some(Msg::Btn(3)));
 }
