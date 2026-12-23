@@ -4,7 +4,7 @@ use crate::color::Color;
 use crate::geometry::{Point, Rect, Size};
 use crate::render::clip::ClipStack;
 use crate::render::font::{BuiltinFontMeasurer, GrayscaleFont, GrayscaleGlyph, glyph_8x8};
-use crate::style::FontId;
+use crate::style::{BorderSides, FontId, GradientDir};
 
 /// Unified rendering backend trait.
 ///
@@ -62,6 +62,173 @@ pub trait Renderer {
             self.fill_rect(Rect::new(rect.left(), mid_y, side_w, inner_h), color)?;
             let right_x = rect.right().saturating_sub(side_w as i32);
             self.fill_rect(Rect::new(right_x, mid_y, side_w, inner_h), color)?;
+        }
+        Ok(())
+    }
+
+    /// Draws individual sides of a rectangle border selected by [`BorderSides`].
+    fn draw_border_sides(
+        &mut self,
+        rect: Rect,
+        width: u16,
+        color: Color,
+        sides: BorderSides,
+    ) -> Result<(), Self::Error> {
+        let bw = u32::from(width);
+        if bw == 0 || rect.is_empty() || sides.is_empty() {
+            return Ok(());
+        }
+        if sides.is_all() {
+            return self.draw_border(rect, width, color);
+        }
+        let top_h = bw.min(rect.size.height);
+        let side_w = bw.min(rect.size.width);
+
+        let has_top = sides.contains(BorderSides::TOP);
+        let has_bottom = sides.contains(BorderSides::BOTTOM);
+        if has_top {
+            self.fill_rect(Rect::new(rect.left(), rect.top(), rect.size.width, top_h), color)?;
+        }
+        if has_bottom {
+            let bottom_y = rect.bottom().saturating_sub(top_h as i32);
+            self.fill_rect(Rect::new(rect.left(), bottom_y, rect.size.width, top_h), color)?;
+        }
+        let top_inset = if has_top { top_h } else { 0 };
+        let bottom_inset = if has_bottom { top_h } else { 0 };
+        let inner_h = rect
+            .size
+            .height
+            .saturating_sub(top_inset.saturating_add(bottom_inset));
+        if inner_h > 0 {
+            let mid_y = rect.top().saturating_add(top_inset as i32);
+            if sides.contains(BorderSides::LEFT) {
+                self.fill_rect(Rect::new(rect.left(), mid_y, side_w, inner_h), color)?;
+            }
+            if sides.contains(BorderSides::RIGHT) {
+                let right_x = rect.right().saturating_sub(side_w as i32);
+                self.fill_rect(Rect::new(right_x, mid_y, side_w, inner_h), color)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Draws an anti-aliased rounded rectangle filled with a pure-integer two-stop linear gradient.
+    fn draw_gradient_rounded_rect(
+        &mut self,
+        rect: Rect,
+        radius: u16,
+        start: Color,
+        end: Color,
+        dir: GradientDir,
+        border: Option<(u16, Color)>,
+    ) -> Result<(), Self::Error> {
+        let visible = rect.intersect(self.clip_bounds());
+        if rect.is_empty() || visible.is_empty() {
+            return Ok(());
+        }
+        let max_r = (rect.size.width.min(rect.size.height) / 2) as u16;
+        let r = radius.min(max_r);
+        let r_i32 = i32::from(r);
+
+        match dir {
+            GradientDir::Vertical => {
+                let span = rect.size.height.saturating_sub(1).max(1);
+                let top_corner_end = rect.top().saturating_add(r_i32);
+                let bot_corner_start = rect.bottom().saturating_sub(r_i32);
+                let mid_x_start = rect.left().saturating_add(r_i32);
+                let mid_x_end = rect.right().saturating_sub(r_i32);
+                let vis_mid_l = mid_x_start.max(visible.left());
+                let vis_mid_r = mid_x_end.min(visible.right());
+
+                for y in visible.top()..visible.bottom() {
+                    let t = ((y.saturating_sub(rect.top()) as u32)
+                        .saturating_mul(255)
+                        / span) as u8;
+                    let row_col = Color::blend(start, end, t);
+
+                    if r == 0 || (y >= top_corner_end && y < bot_corner_start) {
+                        self.fill_rect(Rect::new(visible.left(), y, visible.size.width, 1), row_col)?;
+                    } else {
+                        if vis_mid_r > vis_mid_l {
+                            self.fill_rect(
+                                Rect::new(vis_mid_l, y, (vis_mid_r - vis_mid_l) as u32, 1),
+                                row_col,
+                            )?;
+                        }
+                        let dy = if y < top_corner_end {
+                            y.saturating_sub(rect.top())
+                        } else {
+                            rect.bottom().saturating_sub(1).saturating_sub(y)
+                        };
+                        for dx in 0..r_i32 {
+                            let alpha = corner_alpha_only(dx, dy, r_i32);
+                            if alpha == 0 {
+                                continue;
+                            }
+                            let lx = rect.left().saturating_add(dx);
+                            if lx >= visible.left() && lx < visible.right() {
+                                self.blend_pixel(Point::new(lx, y), row_col, alpha)?;
+                            }
+                            let rx = rect.right().saturating_sub(1).saturating_sub(dx);
+                            if rx >= visible.left() && rx < visible.right() {
+                                self.blend_pixel(Point::new(rx, y), row_col, alpha)?;
+                            }
+                        }
+                    }
+                }
+            }
+            GradientDir::Horizontal => {
+                let span = rect.size.width.saturating_sub(1).max(1);
+                let left_corner_end = rect.left().saturating_add(r_i32);
+                let right_corner_start = rect.right().saturating_sub(r_i32);
+                let mid_y_start = rect.top().saturating_add(r_i32);
+                let mid_y_end = rect.bottom().saturating_sub(r_i32);
+                let vis_mid_t = mid_y_start.max(visible.top());
+                let vis_mid_b = mid_y_end.min(visible.bottom());
+
+                for x in visible.left()..visible.right() {
+                    let t = ((x.saturating_sub(rect.left()) as u32)
+                        .saturating_mul(255)
+                        / span) as u8;
+                    let col_col = Color::blend(start, end, t);
+
+                    if r == 0 || (x >= left_corner_end && x < right_corner_start) {
+                        self.fill_rect(Rect::new(x, visible.top(), 1, visible.size.height), col_col)?;
+                    } else {
+                        if vis_mid_b > vis_mid_t {
+                            self.fill_rect(
+                                Rect::new(x, vis_mid_t, 1, (vis_mid_b - vis_mid_t) as u32),
+                                col_col,
+                            )?;
+                        }
+                        let dx = if x < left_corner_end {
+                            x.saturating_sub(rect.left())
+                        } else {
+                            rect.right().saturating_sub(1).saturating_sub(x)
+                        };
+                        for dy in 0..r_i32 {
+                            let alpha = corner_alpha_only(dx, dy, r_i32);
+                            if alpha == 0 {
+                                continue;
+                            }
+                            let ty = rect.top().saturating_add(dy);
+                            if ty >= visible.top() && ty < visible.bottom() {
+                                self.blend_pixel(Point::new(x, ty), col_col, alpha)?;
+                            }
+                            let by = rect.bottom().saturating_sub(1).saturating_sub(dy);
+                            if by >= visible.top() && by < visible.bottom() {
+                                self.blend_pixel(Point::new(x, by), col_col, alpha)?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some((bw, bc)) = border
+            && bw > 0
+        {
+            self.draw_rounded_rect(rect, radius, None, Some((bw, bc)))?;
         }
         Ok(())
     }
@@ -976,6 +1143,24 @@ const fn sdf_coverage(dist_fp: i32, radius_px: i32) -> u8 {
         255
     } else {
         cov as u8
+    }
+}
+
+/// Returns corner coverage alpha (`0..=255`) for a pixel `(dx, dy)` inside a corner of radius `r`.
+#[inline]
+const fn corner_alpha_only(dx: i32, dy: i32, r: i32) -> u8 {
+    #[cfg(not(feature = "fast-shapes"))]
+    {
+        let dist = corner_sdf_dist_fp(dx, dy, r);
+        sdf_coverage(dist, r)
+    }
+    #[cfg(feature = "fast-shapes")]
+    {
+        let px = (r.saturating_sub(dx) as i64) * 2 - 1;
+        let py = (r.saturating_sub(dy) as i64) * 2 - 1;
+        let r2 = (r as i64) * 2;
+        let r_sq = r2 * r2;
+        if px * px + py * py <= r_sq { 255 } else { 0 }
     }
 }
 

@@ -1,11 +1,13 @@
 //! Flex (`Column` / `Row`) and `Container` (CSS `div`-like) containers with built-in `Overflow` clipping and smooth scrolling.
 
 use crate::geometry::{Rect, Size};
-use crate::impl_styled;
 use crate::input::{EventResult, PointerEvent, UiEvent};
 use crate::layout::{EventCtx, FlexDirection, LayoutCtx, RenderCtx, ScrollState};
 use crate::render::{Renderer, render_box};
-use crate::style::{MainAlign, Style};
+use crate::style::{
+    ContainerStyled, LayoutStyle, MainAlign, Overflow, ScrollStyled, Style, StyleRef, Styled,
+    Visibility,
+};
 use crate::theme::ColorToken;
 use crate::widget::children::{ChildList, ChildPair, EmptyChildren, MAX_CACHED_CHILDREN};
 use crate::widget::traits::Widget;
@@ -37,13 +39,14 @@ impl FlexLayoutCache {
     }
 }
 
-/// Flex layout container (supports `Position::Absolute` children, `.children((...))` tuples, and `Overflow` scrolling).
+/// Flex layout container (supports `Position::Absolute` children, `.children((...))` tuples, `Overflow` scrolling, and `.static_style(&'static Style)`).
 #[derive(Clone, Debug)]
-pub struct Flex<Children = EmptyChildren> {
+pub struct Flex<Children = EmptyChildren, S: StyleRef = Style> {
     direction: FlexDirection,
     children: Children,
     scroll: ScrollState,
-    style: Style,
+    style: S,
+    layout: LayoutStyle,
     layout_cache: FlexLayoutCache,
 }
 
@@ -54,12 +57,13 @@ impl Column {
     /// Creates an empty vertical layout container.
     #[must_use]
     #[allow(clippy::new_ret_no_self)]
-    pub const fn new() -> Flex<EmptyChildren> {
+    pub const fn new() -> Flex<EmptyChildren, Style> {
         Flex {
             direction: FlexDirection::Column,
             children: EmptyChildren,
             scroll: ScrollState::new(),
             style: Style::new(),
+            layout: LayoutStyle::new(),
             layout_cache: FlexLayoutCache::empty(),
         }
     }
@@ -72,12 +76,13 @@ impl Row {
     /// Creates an empty horizontal layout container.
     #[must_use]
     #[allow(clippy::new_ret_no_self)]
-    pub const fn new() -> Flex<EmptyChildren> {
+    pub const fn new() -> Flex<EmptyChildren, Style> {
         Flex {
             direction: FlexDirection::Row,
             children: EmptyChildren,
             scroll: ScrollState::new(),
             style: Style::new(),
+            layout: LayoutStyle::new(),
             layout_cache: FlexLayoutCache::empty(),
         }
     }
@@ -89,22 +94,35 @@ pub struct Container;
 impl Container {
     /// Creates an empty container (useful for solid blocks, spacers, or rounded boxes).
     #[must_use]
-    pub const fn empty() -> Flex<EmptyChildren> {
+    pub const fn empty() -> Flex<EmptyChildren, Style> {
         Column::new()
     }
 
     /// Creates a container wrapping a single child widget.
     #[must_use]
     #[allow(clippy::new_ret_no_self)]
-    pub fn new<W>(child: W) -> Flex<ChildPair<EmptyChildren, W>> {
+    pub fn new<W>(child: W) -> Flex<ChildPair<EmptyChildren, W>, Style> {
         Column::new().child(child)
     }
 }
 
-impl<Children> Flex<Children> {
+impl<Children, S: StyleRef> Flex<Children, S> {
+    /// Replaces this container's style with a Flash-resident `&'static Style` pointer (saves ~58 B RAM on 32-bit MCUs).
+    #[must_use]
+    pub fn static_style(self, style: &'static Style) -> Flex<Children, &'static Style> {
+        Flex {
+            direction: self.direction,
+            children: self.children,
+            scroll: self.scroll,
+            style,
+            layout: self.layout,
+            layout_cache: self.layout_cache,
+        }
+    }
+
     /// Appends a strongly-typed child widget (compile-time static composition, zero heap allocation).
     #[must_use]
-    pub fn child<W>(self, widget: W) -> Flex<ChildPair<Children, W>> {
+    pub fn child<W>(self, widget: W) -> Flex<ChildPair<Children, W>, S> {
         Flex {
             direction: self.direction,
             children: ChildPair {
@@ -113,28 +131,64 @@ impl<Children> Flex<Children> {
             },
             scroll: self.scroll,
             style: self.style,
+            layout: self.layout,
             layout_cache: FlexLayoutCache::empty(),
         }
     }
 }
 
-impl Flex<EmptyChildren> {
+impl<S: StyleRef> Flex<EmptyChildren, S> {
     /// Sets a tuple of 1–12 heterogeneous child widgets (e.g., `.children((a, b, c))`, zero heap allocation).
     #[must_use]
-    pub fn children<T>(self, children: T) -> Flex<T> {
+    pub fn children<T>(self, children: T) -> Flex<T, S> {
         Flex {
             direction: self.direction,
             children,
             scroll: self.scroll,
             style: self.style,
+            layout: self.layout,
             layout_cache: FlexLayoutCache::empty(),
         }
     }
 }
 
-impl_styled!(Flex<Children>, style);
+impl<Children> Styled for Flex<Children, Style> {
+    #[inline]
+    fn style_mut(&mut self) -> &mut Style {
+        &mut self.style
+    }
 
-impl<Children> Flex<Children> {
+    #[inline]
+    fn style_ref(&self) -> &Style {
+        &self.style
+    }
+}
+
+impl<Children, S: StyleRef> ScrollStyled for Flex<Children, S> {
+    #[inline]
+    fn overflow_mut(&mut self) -> &mut Overflow {
+        &mut self.layout.overflow
+    }
+
+    #[inline]
+    fn overflow_ref(&self) -> Overflow {
+        self.layout.overflow
+    }
+}
+
+impl<Children, S: StyleRef> ContainerStyled for Flex<Children, S> {
+    #[inline]
+    fn layout_style_mut(&mut self) -> &mut LayoutStyle {
+        &mut self.layout
+    }
+
+    #[inline]
+    fn layout_style_ref(&self) -> &LayoutStyle {
+        &self.layout
+    }
+}
+
+impl<Children, S: StyleRef> Flex<Children, S> {
     fn compute_distribution_with_sizes<State, Msg>(
         &self,
         state: &State,
@@ -147,7 +201,7 @@ impl<Children> Flex<Children> {
         let metrics = self
             .children
             .measure_flow(state, content_size, self.direction, ctx);
-        let gap = u32::from(self.style.gap);
+        let gap = u32::from(self.layout.gap);
         let total_gaps = if metrics.flow_count > 1 {
             gap.saturating_mul((metrics.flow_count.saturating_sub(1)) as u32)
         } else {
@@ -169,7 +223,7 @@ impl<Children> Flex<Children> {
                 metrics.child_sizes,
             )
         } else {
-            let (start_offset, effective_gap) = match self.style.main_align {
+            let (start_offset, effective_gap) = match self.layout.main_align {
                 MainAlign::Start => (0, gap),
                 MainAlign::Center => ((free_space / 2) as i32, gap),
                 MainAlign::End => (free_space as i32, gap),
@@ -178,6 +232,22 @@ impl<Children> Flex<Children> {
                         let extra_gap =
                             free_space / (metrics.flow_count.saturating_sub(1) as u32);
                         (0, gap.saturating_add(extra_gap))
+                    } else {
+                        (0, gap)
+                    }
+                }
+                MainAlign::SpaceAround => {
+                    if metrics.flow_count > 0 {
+                        let per_item = free_space / (metrics.flow_count as u32);
+                        ((per_item / 2) as i32, gap.saturating_add(per_item))
+                    } else {
+                        (0, gap)
+                    }
+                }
+                MainAlign::SpaceEvenly => {
+                    if metrics.flow_count > 0 {
+                        let slot = free_space / (metrics.flow_count.saturating_add(1) as u32);
+                        (slot as i32, gap.saturating_add(slot))
                     } else {
                         (0, gap)
                     }
@@ -208,25 +278,29 @@ impl<Children> Flex<Children> {
     }
 }
 
-impl<State, Msg, Children> Widget<State, Msg> for Flex<Children>
+impl<State, Msg, Children, S: StyleRef> Widget<State, Msg> for Flex<Children, S>
 where
     Children: ChildList<State, Msg>,
 {
     fn widget_style(&self) -> &Style {
-        &self.style
+        self.style.as_style()
     }
 
     fn measure(&self, state: &State, available: Size, ctx: &LayoutCtx<'_>) -> Size {
-        let child_ctx = ctx.child(&self.style);
+        let style = self.style.as_style();
+        if style.visibility == Visibility::Gone {
+            return Size::ZERO;
+        }
+        let child_ctx = ctx.child(style);
         let inner_avail = Size::new(
-            available.width.saturating_sub(self.style.padding.horizontal()),
-            available.height.saturating_sub(self.style.padding.vertical()),
+            available.width.saturating_sub(style.padding.horizontal()),
+            available.height.saturating_sub(style.padding.vertical()),
         );
         let metrics = self
             .children
             .measure_flow(state, inner_avail, self.direction, &child_ctx);
         let total_gaps = if metrics.flow_count > 1 {
-            u32::from(self.style.gap).saturating_mul((metrics.flow_count.saturating_sub(1)) as u32)
+            u32::from(self.layout.gap).saturating_mul((metrics.flow_count.saturating_sub(1)) as u32)
         } else {
             0
         };
@@ -235,9 +309,9 @@ where
             FlexDirection::Column => (metrics.max_cross, main),
             FlexDirection::Row => (main, metrics.max_cross),
         };
-        let mut content_w = raw_w.saturating_add(self.style.padding.horizontal());
-        let mut content_h = raw_h.saturating_add(self.style.padding.vertical());
-        if let Some(axis) = self.style.overflow.axis() {
+        let mut content_w = raw_w.saturating_add(style.padding.horizontal());
+        let mut content_h = raw_h.saturating_add(style.padding.vertical());
+        if let Some(axis) = self.layout.overflow.axis() {
             if matches!(axis, crate::style::Axis::Horizontal | crate::style::Axis::Both) {
                 content_w = content_w.min(available.width);
             }
@@ -246,12 +320,15 @@ where
             }
         }
         Size::new(
-            self.style.width.resolve(available.width).unwrap_or(content_w),
-            self.style.height.resolve(available.height).unwrap_or(content_h),
+            style.width.resolve(available.width).unwrap_or(content_w),
+            style.height.resolve(available.height).unwrap_or(content_h),
         )
     }
 
     fn focus_count(&self, state: &State) -> usize {
+        if self.style.as_style().visibility != Visibility::Visible {
+            return 0;
+        }
         self.children.focus_count(state)
     }
 
@@ -261,15 +338,19 @@ where
         rect: Rect,
         ctx: &mut RenderCtx<'_, '_, R>,
     ) -> Result<(), R::Error> {
+        let style = *self.style.as_style();
+        if style.visibility != Visibility::Visible {
+            return Ok(());
+        }
         // Off-band culling for subsequent bands: keep `focus_cursor` synchronized for lower bands
         if ctx.is_subsequent_band && rect.intersect(ctx.renderer.raster_clip()).is_empty() {
             ctx.focus_cursor = ctx.focus_cursor.saturating_add(self.focus_count(state));
             return Ok(());
         }
 
-        let content_rect = render_box(ctx.renderer, rect, &self.style, ctx.theme)?;
+        let content_rect = render_box(ctx.renderer, rect, &style, ctx.theme)?;
         let prev_inherited = ctx.inherited;
-        ctx.inherited = ctx.inherited.inherit(&self.style);
+        ctx.inherited = ctx.inherited.inherit(&style);
 
         let (total_main, start_offset, eff_gap, extra_per_grow, child_sizes) =
             if self.layout_cache.frame_id == ctx.frame_id
@@ -307,7 +388,7 @@ where
             FlexDirection::Row => content_rect.size.width,
         };
         self.scroll
-            .update_bounds(total_main, viewport_main, self.style.overflow);
+            .update_bounds(total_main, viewport_main, self.layout.overflow);
 
         let pushed = ctx.renderer.push_clip(content_rect);
         let mut cursor_main = start_offset;
@@ -317,7 +398,7 @@ where
             state,
             content_rect,
             self.direction,
-            self.style.cross_align,
+            self.layout.cross_align,
             eff_gap,
             extra_per_grow,
             self.scroll.current_offset(),
@@ -358,9 +439,13 @@ where
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
     ) -> EventResult<Msg> {
-        let content_rect = rect.inset(self.style.padding);
+        let style = *self.style.as_style();
+        if style.visibility != Visibility::Visible {
+            return EventResult::Ignored;
+        }
+        let content_rect = rect.inset(style.padding);
         let prev_inherited = ctx.inherited;
-        ctx.inherited = ctx.inherited.inherit(&self.style);
+        ctx.inherited = ctx.inherited.inherit(&style);
 
         let layout_ctx = LayoutCtx {
             theme: ctx.theme,
@@ -374,7 +459,7 @@ where
             FlexDirection::Row => content_rect.size.width,
         };
         self.scroll
-            .update_bounds(total_main, viewport_main, self.style.overflow);
+            .update_bounds(total_main, viewport_main, self.layout.overflow);
 
         // Children consume events first so dragging Slider/Canvas or scrolling an inner ListView does not scroll the outer page
         let mut cursor_main = start_offset;
@@ -382,7 +467,7 @@ where
             state,
             content_rect,
             self.direction,
-            self.style.cross_align,
+            self.layout.cross_align,
             eff_gap,
             extra_per_grow,
             self.scroll.current_offset(),

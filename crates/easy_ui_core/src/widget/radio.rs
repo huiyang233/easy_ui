@@ -1,25 +1,24 @@
 //! `Radio` button widget (256-level antialiased concentric rings + strongly-typed enum value binding).
 
 use crate::geometry::{Point, Rect, Size};
-use crate::impl_styled;
 use crate::input::{EventResult, NavEvent, PointerEvent, UiEvent};
 use crate::layout::{EventCtx, LayoutCtx, RenderCtx};
 use crate::render::Renderer;
-use crate::style::Style;
+use crate::style::{Style, StyleRef, Styled};
 use crate::theme::ColorToken;
 use crate::widget::traits::Widget;
 
-/// Strongly-typed radio button widget (multiple `Radio` widgets sharing the same `selected_fn` form a radio group).
-pub struct Radio<'a, State, Val: Copy + PartialEq, Msg> {
+/// Strongly-typed radio button widget (supports `.static_style(&'static Style)`).
+pub struct Radio<'a, State, Val: Copy + PartialEq, Msg, S: StyleRef = Style> {
     label: &'a str,
     value: Val,
     selected_fn: fn(&State) -> Val,
     on_select: Option<fn(Val) -> Msg>,
     on_select_state: Option<fn(&mut State, Val)>,
-    style: Style,
+    style: S,
 }
 
-impl<'a, State, Val: Copy + PartialEq, Msg> Radio<'a, State, Val, Msg> {
+impl<'a, State, Val: Copy + PartialEq, Msg> Radio<'a, State, Val, Msg, Style> {
     /// Create a radio button option.
     #[must_use]
     pub const fn new(label: &'a str, value: Val, selected_fn: fn(&State) -> Val) -> Self {
@@ -30,6 +29,24 @@ impl<'a, State, Val: Copy + PartialEq, Msg> Radio<'a, State, Val, Msg> {
             on_select: None,
             on_select_state: None,
             style: Style::new(),
+        }
+    }
+}
+
+impl<'a, State, Val: Copy + PartialEq, Msg, S: StyleRef> Radio<'a, State, Val, Msg, S> {
+    /// Replaces the radio button's style with a Flash-resident `&'static Style` pointer.
+    #[must_use]
+    pub fn static_style(
+        self,
+        style: &'static Style,
+    ) -> Radio<'a, State, Val, Msg, &'static Style> {
+        Radio {
+            label: self.label,
+            value: self.value,
+            selected_fn: self.selected_fn,
+            on_select: self.on_select,
+            on_select_state: self.on_select_state,
+            style,
         }
     }
 
@@ -48,30 +65,43 @@ impl<'a, State, Val: Copy + PartialEq, Msg> Radio<'a, State, Val, Msg> {
     }
 }
 
-impl_styled!(Radio<'a, State, Val, Msg>, style where Val: Copy + PartialEq);
+impl<State, Val: Copy + PartialEq, Msg> Styled for Radio<'_, State, Val, Msg, Style> {
+    #[inline]
+    fn style_mut(&mut self) -> &mut Style {
+        &mut self.style
+    }
 
-impl<State, Val: Copy + PartialEq, Msg> Widget<State, Msg> for Radio<'_, State, Val, Msg> {
-    fn widget_style(&self) -> &Style {
+    #[inline]
+    fn style_ref(&self) -> &Style {
         &self.style
+    }
+}
+
+impl<State, Val: Copy + PartialEq, Msg, S: StyleRef> Widget<State, Msg>
+    for Radio<'_, State, Val, Msg, S>
+{
+    fn widget_style(&self) -> &Style {
+        self.style.as_style()
     }
 
     fn measure(&self, _state: &State, _available: Size, ctx: &LayoutCtx<'_>) -> Size {
+        let style = self.style.as_style();
         let dot_d = 18u32;
-        let inherited = ctx.inherited.inherit(&self.style);
+        let inherited = ctx.inherited.inherit(style);
         let ts = ctx.measure_text(self.label, inherited.font);
         Size::new(
             dot_d
                 .saturating_add(8)
                 .saturating_add(ts.width)
-                .saturating_add(self.style.padding.horizontal()),
+                .saturating_add(style.padding.horizontal()),
             dot_d
                 .max(ts.height)
-                .saturating_add(self.style.padding.vertical()),
+                .saturating_add(style.padding.vertical()),
         )
     }
 
     fn focus_count(&self, _state: &State) -> usize {
-        if self.style.disabled == Some(true) { 0 } else { 1 }
+        if self.style.as_style().disabled == Some(true) { 0 } else { 1 }
     }
 
     fn render<R: Renderer>(
@@ -80,12 +110,13 @@ impl<State, Val: Copy + PartialEq, Msg> Widget<State, Msg> for Radio<'_, State, 
         rect: Rect,
         ctx: &mut RenderCtx<'_, '_, R>,
     ) -> Result<(), R::Error> {
-        let inherited = ctx.inherited.inherit(&self.style);
+        let style = self.style.as_style();
+        let inherited = ctx.inherited.inherit(style);
         if !inherited.disabled {
             let _ = ctx.next_focus_slot(rect);
         }
 
-        let content = rect.inset(self.style.padding);
+        let content = rect.inset(style.padding);
         let cx = content.left().saturating_add(9);
         let cy = content.top().saturating_add((content.size.height / 2) as i32);
         let selected = (self.selected_fn)(state) == self.value;
@@ -131,7 +162,7 @@ impl<State, Val: Copy + PartialEq, Msg> Widget<State, Msg> for Radio<'_, State, 
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
     ) -> EventResult<Msg> {
-        let inherited = ctx.inherited.inherit(&self.style);
+        let inherited = ctx.inherited.inherit(self.style.as_style());
         if inherited.disabled {
             return EventResult::Ignored;
         }

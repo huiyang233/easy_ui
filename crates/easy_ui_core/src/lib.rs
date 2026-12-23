@@ -34,8 +34,9 @@ pub mod prelude {
         GrayscaleGlyph, Renderer, TextMeasurer, render_box,
     };
     pub use crate::style::{
-        Axis, Border, CrossAlign, FontId, InheritedStyle, MainAlign, Overflow, Position, Style,
-        Styled,
+        Anchor, Axis, Background, Border, BorderSides, ContainerStyled, CrossAlign, FontId,
+        GradientDir, InheritedStyle, LayoutStyle, MainAlign, Overflow, Position, ScrollStyled,
+        StateStyles, Style, StyleRef, Styled, TextAlign, Visibility, VisualOverride,
     };
     pub use crate::theme::{ColorToken, ColorValue, Theme};
     pub use crate::widget::{

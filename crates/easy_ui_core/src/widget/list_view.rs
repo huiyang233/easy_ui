@@ -3,11 +3,10 @@
 use core::marker::PhantomData;
 
 use crate::geometry::{Edges, Point, Px, Rect, Size};
-use crate::impl_styled;
 use crate::input::{EventResult, NavEvent, PointerEvent, UiEvent};
 use crate::layout::{EventCtx, LayoutCtx, RenderCtx, ScrollState};
 use crate::render::{Renderer, render_box};
-use crate::style::{Axis, Overflow, Style};
+use crate::style::{Axis, Overflow, ScrollStyled, Style, StyleRef, Styled};
 use crate::theme::{ColorToken, ColorValue};
 use crate::widget::canvas::CanvasPainter;
 use crate::widget::flex::draw_vertical_scrollbar;
@@ -17,7 +16,7 @@ use crate::widget::traits::Widget;
 ///
 /// Borrows `&[Item]` from `&State` via a function pointer without heap-allocating child widgets,
 /// and renders only the rows visible within the viewport.
-pub struct ListView<State, Item, Msg> {
+pub struct ListView<State, Item, Msg, S: StyleRef = Style> {
     data_fn: fn(&State) -> &[Item],
     label_fn: fn(&Item) -> &str,
     on_select: Option<fn(usize) -> Msg>,
@@ -25,11 +24,12 @@ pub struct ListView<State, Item, Msg> {
     item_height: u16,
     item_gap: u16,
     scroll: ScrollState,
-    style: Style,
+    overflow: Overflow,
+    style: S,
     _marker: PhantomData<fn() -> Item>,
 }
 
-impl<State, Item, Msg> ListView<State, Item, Msg> {
+impl<State, Item, Msg> ListView<State, Item, Msg, Style> {
     /// Creates a dynamic list widget.
     ///
     /// - `data_fn`: returns `&[Item]` from `&State` (zero-copy)
@@ -44,12 +44,34 @@ impl<State, Item, Msg> ListView<State, Item, Msg> {
             item_height: 28,
             item_gap: 4,
             scroll: ScrollState::new(),
+            overflow: Overflow::Auto(Axis::Vertical),
             style: Style::new()
-                .overflow(Overflow::Auto(Axis::Vertical))
                 .padding(Edges::all(4))
                 .bg_token(ColorToken::Surface)
                 .border(1, ColorValue::Token(ColorToken::Border))
                 .radius(6),
+            _marker: PhantomData,
+        }
+    }
+}
+
+impl<State, Item, Msg, S: StyleRef> ListView<State, Item, Msg, S> {
+    /// Replaces the list view's style with a Flash-resident `&'static Style` pointer.
+    #[must_use]
+    pub fn static_style(
+        self,
+        style: &'static Style,
+    ) -> ListView<State, Item, Msg, &'static Style> {
+        ListView {
+            data_fn: self.data_fn,
+            label_fn: self.label_fn,
+            on_select: self.on_select,
+            on_select_state: self.on_select_state,
+            item_height: self.item_height,
+            item_gap: self.item_gap,
+            scroll: self.scroll,
+            overflow: self.overflow,
+            style,
             _marker: PhantomData,
         }
     }
@@ -96,22 +118,45 @@ impl<State, Item, Msg> ListView<State, Item, Msg> {
     }
 }
 
-impl_styled!(ListView<State, Item, Msg>, style);
+impl<State, Item, Msg> Styled for ListView<State, Item, Msg, Style> {
+    #[inline]
+    fn style_mut(&mut self) -> &mut Style {
+        &mut self.style
+    }
 
-impl<State, Item, Msg> Widget<State, Msg> for ListView<State, Item, Msg> {
-    fn widget_style(&self) -> &Style {
+    #[inline]
+    fn style_ref(&self) -> &Style {
         &self.style
+    }
+}
+
+impl<State, Item, Msg, S: StyleRef> ScrollStyled for ListView<State, Item, Msg, S> {
+    #[inline]
+    fn overflow_mut(&mut self) -> &mut Overflow {
+        &mut self.overflow
+    }
+
+    #[inline]
+    fn overflow_ref(&self) -> Overflow {
+        self.overflow
+    }
+}
+
+impl<State, Item, Msg, S: StyleRef> Widget<State, Msg> for ListView<State, Item, Msg, S> {
+    fn widget_style(&self) -> &Style {
+        self.style.as_style()
     }
 
     fn measure(&self, state: &State, available: Size, _ctx: &LayoutCtx<'_>) -> Size {
+        let style = self.style.as_style();
         let items = (self.data_fn)(state);
         let content_h = self
             .total_content_height(items.len())
             .max(u32::from(self.item_height))
-            .saturating_add(self.style.padding.vertical());
+            .saturating_add(style.padding.vertical());
         Size::new(
-            self.style.width.resolve(available.width).unwrap_or(available.width),
-            self.style.height.resolve(available.height).unwrap_or(content_h.min(available.height)),
+            style.width.resolve(available.width).unwrap_or(available.width),
+            style.height.resolve(available.height).unwrap_or(content_h.min(available.height)),
         )
     }
 
@@ -126,12 +171,12 @@ impl<State, Item, Msg> Widget<State, Msg> for ListView<State, Item, Msg> {
         ctx: &mut RenderCtx<'_, '_, R>,
     ) -> Result<(), R::Error> {
         let items = (self.data_fn)(state);
-        let content = render_box(ctx.renderer, rect, &self.style, ctx.theme)?;
-        let inherited = ctx.inherited.inherit(&self.style);
+        let content = render_box(ctx.renderer, rect, self.style.as_style(), ctx.theme)?;
+        let inherited = ctx.inherited.inherit(self.style.as_style());
 
         let total_h = self.total_content_height(items.len());
         self.scroll
-            .update_bounds(total_h, content.size.height, self.style.overflow);
+            .update_bounds(total_h, content.size.height, self.overflow);
 
         let pushed = ctx.renderer.push_clip(content);
 
@@ -232,10 +277,10 @@ impl<State, Item, Msg> Widget<State, Msg> for ListView<State, Item, Msg> {
         ctx: &mut EventCtx<'_>,
     ) -> EventResult<Msg> {
         let len = (self.data_fn)(state).len();
-        let content = rect.inset(self.style.padding);
+        let content = rect.inset(self.style.as_style().padding);
         let total_h = self.total_content_height(len);
         self.scroll
-            .update_bounds(total_h, content.size.height, self.style.overflow);
+            .update_bounds(total_h, content.size.height, self.overflow);
 
         let base_slot = ctx.focus_cursor;
         ctx.focus_cursor = ctx.focus_cursor.saturating_add(len);
@@ -329,7 +374,7 @@ pub trait ListItemPaint<Item> {
 ///
 /// Unlike [`ListView`], [`CustomListView`] provides a local-coordinate [`CanvasPainter`] per visible row
 /// for rich layouts such as Wi-Fi signal + SSID + lock icon, or avatar + two-line bio + status dot.
-pub struct CustomListView<State, Item, Msg, P> {
+pub struct CustomListView<State, Item, Msg, P, S: StyleRef = Style> {
     data_fn: fn(&State) -> &[Item],
     item_painter: P,
     on_select: Option<fn(usize) -> Msg>,
@@ -337,11 +382,12 @@ pub struct CustomListView<State, Item, Msg, P> {
     item_height: u16,
     item_gap: u16,
     scroll: ScrollState,
-    style: Style,
+    overflow: Overflow,
+    style: S,
     _marker: PhantomData<fn() -> Item>,
 }
 
-impl<State, Item, Msg, P> CustomListView<State, Item, Msg, P> {
+impl<State, Item, Msg, P> CustomListView<State, Item, Msg, P, Style> {
     /// Creates a custom-painted virtual list widget.
     #[must_use]
     pub const fn new(data_fn: fn(&State) -> &[Item], item_painter: P) -> Self {
@@ -353,12 +399,34 @@ impl<State, Item, Msg, P> CustomListView<State, Item, Msg, P> {
             item_height: 40,
             item_gap: 4,
             scroll: ScrollState::new(),
+            overflow: Overflow::Auto(Axis::Vertical),
             style: Style::new()
-                .overflow(Overflow::Auto(Axis::Vertical))
                 .padding(Edges::all(4))
                 .bg_token(ColorToken::Surface)
                 .border(1, ColorValue::Token(ColorToken::Border))
                 .radius(6),
+            _marker: PhantomData,
+        }
+    }
+}
+
+impl<State, Item, Msg, P, S: StyleRef> CustomListView<State, Item, Msg, P, S> {
+    /// Replaces the custom list view's style with a Flash-resident `&'static Style` pointer.
+    #[must_use]
+    pub fn static_style(
+        self,
+        style: &'static Style,
+    ) -> CustomListView<State, Item, Msg, P, &'static Style> {
+        CustomListView {
+            data_fn: self.data_fn,
+            item_painter: self.item_painter,
+            on_select: self.on_select,
+            on_select_state: self.on_select_state,
+            item_height: self.item_height,
+            item_gap: self.item_gap,
+            scroll: self.scroll,
+            overflow: self.overflow,
+            style,
             _marker: PhantomData,
         }
     }
@@ -405,25 +473,48 @@ impl<State, Item, Msg, P> CustomListView<State, Item, Msg, P> {
     }
 }
 
-impl_styled!(CustomListView<State, Item, Msg, P>, style);
+impl<State, Item, Msg, P> Styled for CustomListView<State, Item, Msg, P, Style> {
+    #[inline]
+    fn style_mut(&mut self) -> &mut Style {
+        &mut self.style
+    }
 
-impl<State, Item, Msg, P> Widget<State, Msg> for CustomListView<State, Item, Msg, P>
+    #[inline]
+    fn style_ref(&self) -> &Style {
+        &self.style
+    }
+}
+
+impl<State, Item, Msg, P, S: StyleRef> ScrollStyled for CustomListView<State, Item, Msg, P, S> {
+    #[inline]
+    fn overflow_mut(&mut self) -> &mut Overflow {
+        &mut self.overflow
+    }
+
+    #[inline]
+    fn overflow_ref(&self) -> Overflow {
+        self.overflow
+    }
+}
+
+impl<State, Item, Msg, P, S: StyleRef> Widget<State, Msg> for CustomListView<State, Item, Msg, P, S>
 where
     P: ListItemPaint<Item>,
 {
     fn widget_style(&self) -> &Style {
-        &self.style
+        self.style.as_style()
     }
 
     fn measure(&self, state: &State, available: Size, _ctx: &LayoutCtx<'_>) -> Size {
+        let style = self.style.as_style();
         let items = (self.data_fn)(state);
         let content_h = self
             .total_content_height(items.len())
             .max(u32::from(self.item_height))
-            .saturating_add(self.style.padding.vertical());
+            .saturating_add(style.padding.vertical());
         Size::new(
-            self.style.width.resolve(available.width).unwrap_or(available.width),
-            self.style.height.resolve(available.height).unwrap_or(content_h.min(available.height)),
+            style.width.resolve(available.width).unwrap_or(available.width),
+            style.height.resolve(available.height).unwrap_or(content_h.min(available.height)),
         )
     }
 
@@ -438,12 +529,12 @@ where
         ctx: &mut RenderCtx<'_, '_, R>,
     ) -> Result<(), R::Error> {
         let items = (self.data_fn)(state);
-        let content = render_box(ctx.renderer, rect, &self.style, ctx.theme)?;
-        let inherited = ctx.inherited.inherit(&self.style);
+        let content = render_box(ctx.renderer, rect, self.style.as_style(), ctx.theme)?;
+        let inherited = ctx.inherited.inherit(self.style.as_style());
 
         let total_h = self.total_content_height(items.len());
         self.scroll
-            .update_bounds(total_h, content.size.height, self.style.overflow);
+            .update_bounds(total_h, content.size.height, self.overflow);
 
         let pushed = ctx.renderer.push_clip(content);
 
@@ -527,10 +618,10 @@ where
         ctx: &mut EventCtx<'_>,
     ) -> EventResult<Msg> {
         let len = (self.data_fn)(state).len();
-        let content = rect.inset(self.style.padding);
+        let content = rect.inset(self.style.as_style().padding);
         let total_h = self.total_content_height(len);
         self.scroll
-            .update_bounds(total_h, content.size.height, self.style.overflow);
+            .update_bounds(total_h, content.size.height, self.overflow);
 
         let base_slot = ctx.focus_cursor;
         ctx.focus_cursor = ctx.focus_cursor.saturating_add(len);

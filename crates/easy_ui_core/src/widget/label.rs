@@ -1,10 +1,9 @@
 //! Zero-copy text label widgets (static `&'a str`, `DynamicLabel`, plus multi-line wrapping, ellipsis, and marquee scrolling).
 
 use crate::geometry::{Point, Rect, Size};
-use crate::impl_styled;
 use crate::layout::{LayoutCtx, RenderCtx};
 use crate::render::{BuiltinFontMeasurer, FontProvider, Renderer, measure_text_with, render_box};
-use crate::style::{FontId, Style};
+use crate::style::{FontId, Style, StyleRef, Styled, TextAlign};
 use crate::widget::traits::Widget;
 
 /// Text overflow and multi-line layout strategy.
@@ -199,13 +198,24 @@ fn measure_with_overflow(
     }
 }
 
-/// Unified text rendering helper supporting clipping, ellipsis, wrapping, and marquee scrolling.
+#[inline]
+const fn align_text_x(content: Rect, text_w: u32, align: TextAlign) -> i32 {
+    let rem = content.size.width.saturating_sub(text_w);
+    match align {
+        TextAlign::Start => content.left(),
+        TextAlign::Center => content.left().saturating_add((rem / 2) as i32),
+        TextAlign::End => content.left().saturating_add(rem as i32),
+    }
+}
+
+/// Unified text rendering helper supporting clipping, ellipsis, wrapping, marquee scrolling, and horizontal alignment.
 #[allow(clippy::too_many_arguments)]
 fn render_text_with_overflow<R: Renderer>(
     text: &str,
     content: Rect,
     font: FontId,
     color: crate::color::Color,
+    text_align: TextAlign,
     overflow: TextOverflow,
     line_spacing: u16,
     marquee: &mut MarqueeState,
@@ -219,10 +229,11 @@ fn render_text_with_overflow<R: Renderer>(
     match overflow {
         TextOverflow::Clip => {
             let ts = ctx.measure_text(text, font);
+            let tx = align_text_x(content, ts.width, text_align);
             let ty = content
                 .top()
                 .saturating_add((content.size.height.saturating_sub(ts.height) / 2) as i32);
-            ctx.draw_text(Point::new(content.left(), ty), text, font, color)?;
+            ctx.draw_text(Point::new(tx, ty), text, font, color)?;
         }
         TextOverflow::Ellipsis => {
             let ts = ctx.measure_text(text, font);
@@ -230,7 +241,8 @@ fn render_text_with_overflow<R: Renderer>(
                 .top()
                 .saturating_add((content.size.height.saturating_sub(ts.height) / 2) as i32);
             if ts.width <= content.size.width {
-                ctx.draw_text(Point::new(content.left(), ty), text, font, color)?;
+                let tx = align_text_x(content, ts.width, text_align);
+                ctx.draw_text(Point::new(tx, ty), text, font, color)?;
             } else {
                 let dots = "...";
                 let dots_w = ctx.measure_text(dots, font).width;
@@ -266,8 +278,13 @@ fn render_text_with_overflow<R: Renderer>(
                 if draw_err.is_some() || cursor_y >= content.bottom() {
                     return;
                 }
-                if let Err(e) = ctx.draw_text(Point::new(content.left(), cursor_y), line, font, color)
-                {
+                let tx = if text_align == TextAlign::Start {
+                    content.left()
+                } else {
+                    let lw = ctx.measure_text(line, font).width;
+                    align_text_x(content, lw, text_align)
+                };
+                if let Err(e) = ctx.draw_text(Point::new(tx, cursor_y), line, font, color) {
                     draw_err = Some(e);
                 }
                 cursor_y = cursor_y.saturating_add(stride as i32);
@@ -286,7 +303,11 @@ fn render_text_with_overflow<R: Renderer>(
             let ty = content
                 .top()
                 .saturating_add((content.size.height.saturating_sub(ts.height) / 2) as i32);
-            let tx = content.left().saturating_sub(marquee.offset_px as i32);
+            let tx = if ts.width <= content.size.width {
+                align_text_x(content, ts.width, text_align)
+            } else {
+                content.left().saturating_sub(marquee.offset_px as i32)
+            };
             ctx.draw_text(Point::new(tx, ty), text, font, color)?;
         }
     }
@@ -297,26 +318,55 @@ fn render_text_with_overflow<R: Renderer>(
     Ok(())
 }
 
-/// Static text label borrowing `&'a str` without copying, supporting wrapping, ellipsis, and marquee.
+/// Static text label borrowing `&'a str` without copying, supporting wrapping, ellipsis, marquee,
+/// and optional Flash-resident `&'static Style` (`Label::new_static`).
 #[derive(Clone, Debug)]
-pub struct Label<'a> {
+pub struct Label<'a, S: StyleRef = Style> {
     text: &'a str,
     text_overflow: TextOverflow,
-    line_spacing: u16,
+    line_spacing: Option<u16>,
     marquee: MarqueeState,
-    style: Style,
+    style: S,
 }
 
-impl<'a> Label<'a> {
-    /// Creates a static text label.
+impl<'a> Label<'a, Style> {
+    /// Creates a static text label with an inline mutable [`Style`].
     #[must_use]
     pub const fn new(text: &'a str) -> Self {
         Self {
             text,
             text_overflow: TextOverflow::Clip,
-            line_spacing: 3,
+            line_spacing: None,
             marquee: MarqueeState::new(),
             style: Style::new(),
+        }
+    }
+}
+
+impl<'a> Label<'a, &'static Style> {
+    /// Creates a static text label backed by a Flash-resident `&'static Style` pointer (saves ~56 B RAM per label on 32-bit MCUs).
+    #[must_use]
+    pub const fn new_static(text: &'a str, style: &'static Style) -> Self {
+        Self {
+            text,
+            text_overflow: TextOverflow::Clip,
+            line_spacing: None,
+            marquee: MarqueeState::new(),
+            style,
+        }
+    }
+}
+
+impl<'a, S: StyleRef> Label<'a, S> {
+    /// Replaces the label's style with a Flash-resident `&'static Style` pointer (saves ~58 B RAM on 32-bit MCUs).
+    #[must_use]
+    pub fn static_style(self, style: &'static Style) -> Label<'a, &'static Style> {
+        Label {
+            text: self.text,
+            text_overflow: self.text_overflow,
+            line_spacing: self.line_spacing,
+            marquee: self.marquee,
+            style,
         }
     }
 
@@ -348,10 +398,10 @@ impl<'a> Label<'a> {
         self
     }
 
-    /// Sets the line spacing in pixels for multi-line mode (default `3`).
+    /// Sets the line spacing in pixels for multi-line mode (overrides inherited `line_spacing`).
     #[must_use]
     pub const fn line_spacing(mut self, px: u16) -> Self {
-        self.line_spacing = px;
+        self.line_spacing = Some(px);
         self
     }
 
@@ -363,19 +413,32 @@ impl<'a> Label<'a> {
     }
 }
 
-impl_styled!(Label<'a>, style);
+impl Styled for Label<'_, Style> {
+    #[inline]
+    fn style_mut(&mut self) -> &mut Style {
+        &mut self.style
+    }
 
-impl<State, Msg> Widget<State, Msg> for Label<'_> {
-    fn widget_style(&self) -> &Style {
+    #[inline]
+    fn style_ref(&self) -> &Style {
         &self.style
+    }
+}
+
+impl<State, Msg, S: StyleRef> Widget<State, Msg> for Label<'_, S> {
+    fn widget_style(&self) -> &Style {
+        self.style.as_style()
     }
 
     fn measure(&self, _state: &State, available: Size, ctx: &LayoutCtx<'_>) -> Size {
-        let inherited = ctx.inherited.inherit(&self.style);
-        let pad_h = self.style.padding.horizontal();
-        let pad_v = self.style.padding.vertical();
-        let avail_w = self
-            .style
+        let style = self.style.as_style();
+        let inherited = ctx.inherited.inherit(style);
+        let spacing = self
+            .line_spacing
+            .unwrap_or_else(|| u16::from(inherited.line_spacing));
+        let pad_h = style.padding.horizontal();
+        let pad_v = style.padding.vertical();
+        let avail_w = style
             .width
             .resolve(available.width)
             .unwrap_or(available.width)
@@ -386,14 +449,14 @@ impl<State, Msg> Widget<State, Msg> for Label<'_> {
             self.text,
             self.text_overflow,
             avail_w,
-            self.line_spacing,
+            spacing,
         );
         Size::new(
-            self.style
+            style
                 .width
                 .resolve(available.width)
                 .unwrap_or_else(|| text_size.width.saturating_add(pad_h)),
-            self.style
+            style
                 .height
                 .resolve(available.height)
                 .unwrap_or_else(|| text_size.height.saturating_add(pad_v)),
@@ -409,16 +472,21 @@ impl<State, Msg> Widget<State, Msg> for Label<'_> {
         if rect.intersect(ctx.renderer.raster_clip()).is_empty() {
             return Ok(());
         }
-        let content = render_box(ctx.renderer, rect, &self.style, ctx.theme)?;
-        let inherited = ctx.inherited.inherit(&self.style);
+        let style = self.style.as_style();
+        let content = render_box(ctx.renderer, rect, style, ctx.theme)?;
+        let inherited = ctx.inherited.inherit(style);
+        let spacing = self
+            .line_spacing
+            .unwrap_or_else(|| u16::from(inherited.line_spacing));
         let color = inherited.resolved_text_color(ctx.theme);
         render_text_with_overflow(
             self.text,
             content,
             inherited.font,
             color,
+            inherited.text_align,
             self.text_overflow,
-            self.line_spacing,
+            spacing,
             &mut self.marquee,
             ctx,
         )
@@ -433,26 +501,40 @@ impl<State, Msg> Widget<State, Msg> for Label<'_> {
     }
 }
 
-/// Dynamic data-bound label borrowing `&str` from `&State` (zero-copy, supports wrapping/ellipsis/marquee).
+/// Dynamic data-bound label borrowing `&str` from `&State` (zero-copy, supports wrapping/ellipsis/marquee and `static_style`).
 #[derive(Clone, Debug)]
-pub struct DynamicLabel<State> {
+pub struct DynamicLabel<State, S: StyleRef = Style> {
     getter: fn(&State) -> &str,
     text_overflow: TextOverflow,
-    line_spacing: u16,
+    line_spacing: Option<u16>,
     marquee: MarqueeState,
-    style: Style,
+    style: S,
 }
 
-impl<State> DynamicLabel<State> {
+impl<State> DynamicLabel<State, Style> {
     /// Creates a dynamic data-bound label.
     #[must_use]
     pub const fn new(getter: fn(&State) -> &str) -> Self {
         Self {
             getter,
             text_overflow: TextOverflow::Clip,
-            line_spacing: 3,
+            line_spacing: None,
             marquee: MarqueeState::new(),
             style: Style::new(),
+        }
+    }
+}
+
+impl<State, S: StyleRef> DynamicLabel<State, S> {
+    /// Replaces the label's style with a Flash-resident `&'static Style` pointer.
+    #[must_use]
+    pub fn static_style(self, style: &'static Style) -> DynamicLabel<State, &'static Style> {
+        DynamicLabel {
+            getter: self.getter,
+            text_overflow: self.text_overflow,
+            line_spacing: self.line_spacing,
+            marquee: self.marquee,
+            style,
         }
     }
 
@@ -484,10 +566,10 @@ impl<State> DynamicLabel<State> {
         self
     }
 
-    /// Sets the line spacing in pixels for multi-line mode (default `3`).
+    /// Sets the line spacing in pixels for multi-line mode (overrides inherited `line_spacing`).
     #[must_use]
     pub const fn line_spacing(mut self, px: u16) -> Self {
-        self.line_spacing = px;
+        self.line_spacing = Some(px);
         self
     }
 
@@ -499,20 +581,33 @@ impl<State> DynamicLabel<State> {
     }
 }
 
-impl_styled!(DynamicLabel<State>, style);
+impl<State> Styled for DynamicLabel<State, Style> {
+    #[inline]
+    fn style_mut(&mut self) -> &mut Style {
+        &mut self.style
+    }
 
-impl<State, Msg> Widget<State, Msg> for DynamicLabel<State> {
-    fn widget_style(&self) -> &Style {
+    #[inline]
+    fn style_ref(&self) -> &Style {
         &self.style
+    }
+}
+
+impl<State, Msg, S: StyleRef> Widget<State, Msg> for DynamicLabel<State, S> {
+    fn widget_style(&self) -> &Style {
+        self.style.as_style()
     }
 
     fn measure(&self, state: &State, available: Size, ctx: &LayoutCtx<'_>) -> Size {
+        let style = self.style.as_style();
         let text = (self.getter)(state);
-        let inherited = ctx.inherited.inherit(&self.style);
-        let pad_h = self.style.padding.horizontal();
-        let pad_v = self.style.padding.vertical();
-        let avail_w = self
-            .style
+        let inherited = ctx.inherited.inherit(style);
+        let spacing = self
+            .line_spacing
+            .unwrap_or_else(|| u16::from(inherited.line_spacing));
+        let pad_h = style.padding.horizontal();
+        let pad_v = style.padding.vertical();
+        let avail_w = style
             .width
             .resolve(available.width)
             .unwrap_or(available.width)
@@ -523,14 +618,14 @@ impl<State, Msg> Widget<State, Msg> for DynamicLabel<State> {
             text,
             self.text_overflow,
             avail_w,
-            self.line_spacing,
+            spacing,
         );
         Size::new(
-            self.style
+            style
                 .width
                 .resolve(available.width)
                 .unwrap_or_else(|| text_size.width.saturating_add(pad_h)),
-            self.style
+            style
                 .height
                 .resolve(available.height)
                 .unwrap_or_else(|| text_size.height.saturating_add(pad_v)),
@@ -543,17 +638,22 @@ impl<State, Msg> Widget<State, Msg> for DynamicLabel<State> {
         rect: Rect,
         ctx: &mut RenderCtx<'_, '_, R>,
     ) -> Result<(), R::Error> {
+        let style = self.style.as_style();
         let text = (self.getter)(state);
-        let content = render_box(ctx.renderer, rect, &self.style, ctx.theme)?;
-        let inherited = ctx.inherited.inherit(&self.style);
+        let content = render_box(ctx.renderer, rect, style, ctx.theme)?;
+        let inherited = ctx.inherited.inherit(style);
+        let spacing = self
+            .line_spacing
+            .unwrap_or_else(|| u16::from(inherited.line_spacing));
         let color = inherited.resolved_text_color(ctx.theme);
         render_text_with_overflow(
             text,
             content,
             inherited.font,
             color,
+            inherited.text_align,
             self.text_overflow,
-            self.line_spacing,
+            spacing,
             &mut self.marquee,
             ctx,
         )

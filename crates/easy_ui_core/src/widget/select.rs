@@ -2,16 +2,15 @@
 
 use crate::color::Color;
 use crate::geometry::{Edges, Point, Rect, Size};
-use crate::impl_styled;
 use crate::input::{EventResult, NavEvent, PointerEvent, UiEvent};
 use crate::layout::{EventCtx, LayoutCtx, RenderCtx};
 use crate::render::{Renderer, render_box};
-use crate::style::Style;
+use crate::style::{Style, StyleRef, Styled};
 use crate::theme::{ColorToken, ColorValue};
 use crate::widget::traits::Widget;
 
-/// Floating dropdown select widget.
-pub struct Select<'a, State, Msg> {
+/// Floating dropdown select widget (supports `.static_style(&'static Style)`).
+pub struct Select<'a, State, Msg, S: StyleRef = Style> {
     options: &'a [&'a str],
     selected_fn: fn(&State) -> usize,
     on_change: Option<fn(usize) -> Msg>,
@@ -21,10 +20,10 @@ pub struct Select<'a, State, Msg> {
     last_header_rect: Rect,
     header_height: u16,
     row_height: u16,
-    style: Style,
+    style: S,
 }
 
-impl<'a, State, Msg> Select<'a, State, Msg> {
+impl<'a, State, Msg> Select<'a, State, Msg, Style> {
     /// Create a floating dropdown select widget (borrows the options slice with zero copies).
     #[must_use]
     pub const fn new(options: &'a [&'a str], selected_fn: fn(&State) -> usize) -> Self {
@@ -43,6 +42,25 @@ impl<'a, State, Msg> Select<'a, State, Msg> {
                 .border(1, ColorValue::Token(ColorToken::Border))
                 .radius(6)
                 .padding(Edges::xy(10, 0)),
+        }
+    }
+}
+
+impl<'a, State, Msg, S: StyleRef> Select<'a, State, Msg, S> {
+    /// Replaces the select's style with a Flash-resident `&'static Style` pointer.
+    #[must_use]
+    pub fn static_style(self, style: &'static Style) -> Select<'a, State, Msg, &'static Style> {
+        Select {
+            options: self.options,
+            selected_fn: self.selected_fn,
+            on_change: self.on_change,
+            on_change_state: self.on_change_state,
+            expanded: self.expanded,
+            hover_idx: self.hover_idx,
+            last_header_rect: self.last_header_rect,
+            header_height: self.header_height,
+            row_height: self.row_height,
+            style,
         }
     }
 
@@ -91,21 +109,32 @@ impl<'a, State, Msg> Select<'a, State, Msg> {
     }
 }
 
-impl_styled!(Select<'a, State, Msg>, style);
+impl<State, Msg> Styled for Select<'_, State, Msg, Style> {
+    #[inline]
+    fn style_mut(&mut self) -> &mut Style {
+        &mut self.style
+    }
 
-impl<State, Msg> Widget<State, Msg> for Select<'_, State, Msg> {
-    fn widget_style(&self) -> &Style {
+    #[inline]
+    fn style_ref(&self) -> &Style {
         &self.style
+    }
+}
+
+impl<State, Msg, S: StyleRef> Widget<State, Msg> for Select<'_, State, Msg, S> {
+    fn widget_style(&self) -> &Style {
+        self.style.as_style()
     }
 
     fn measure(&self, _state: &State, available: Size, _ctx: &LayoutCtx<'_>) -> Size {
+        let style = self.style.as_style();
         // Always occupy only the fixed header height; the expanded list floats on top without pushing siblings down
         Size::new(
-            self.style
+            style
                 .width
                 .resolve(available.width)
                 .unwrap_or(available.width),
-            self.style
+            style
                 .height
                 .resolve(available.height)
                 .unwrap_or(u32::from(self.header_height)),
@@ -113,7 +142,7 @@ impl<State, Msg> Widget<State, Msg> for Select<'_, State, Msg> {
     }
 
     fn focus_count(&self, _state: &State) -> usize {
-        if self.style.disabled == Some(true) { 0 } else { 1 }
+        if self.style.as_style().disabled == Some(true) { 0 } else { 1 }
     }
 
     fn render<R: Renderer>(
@@ -122,7 +151,7 @@ impl<State, Msg> Widget<State, Msg> for Select<'_, State, Msg> {
         rect: Rect,
         ctx: &mut RenderCtx<'_, '_, R>,
     ) -> Result<(), R::Error> {
-        let inherited = ctx.inherited.inherit(&self.style);
+        let inherited = ctx.inherited.inherit(self.style.as_style());
         let header_h = u32::from(self.header_height);
         let header_rect = Rect::new(rect.left(), rect.top(), rect.size.width, header_h);
         self.last_header_rect = header_rect;
@@ -131,7 +160,7 @@ impl<State, Msg> Widget<State, Msg> for Select<'_, State, Msg> {
             let _ = ctx.next_focus_slot(header_rect);
         }
 
-        let content = render_box(ctx.renderer, header_rect, &self.style, ctx.theme)?;
+        let content = render_box(ctx.renderer, header_rect, self.style.as_style(), ctx.theme)?;
         let selected_idx = (self.selected_fn)(state);
         let label = self.options.get(selected_idx).copied().unwrap_or("请选择");
 
@@ -176,7 +205,7 @@ impl<State, Msg> Widget<State, Msg> for Select<'_, State, Msg> {
             return Ok(());
         }
 
-        let inherited = ctx.inherited.inherit(&self.style);
+        let inherited = ctx.inherited.inherit(self.style.as_style());
         let popup = self.popup_rect(ctx.renderer.viewport());
 
         // Soft drop shadow + floating card background
@@ -329,7 +358,7 @@ impl<State, Msg> Widget<State, Msg> for Select<'_, State, Msg> {
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
     ) -> EventResult<Msg> {
-        let inherited = ctx.inherited.inherit(&self.style);
+        let inherited = ctx.inherited.inherit(self.style.as_style());
         if inherited.disabled {
             return EventResult::Ignored;
         }

@@ -4,7 +4,7 @@ use crate::geometry::{Point, Rect, Size};
 use crate::input::{EventResult, UiEvent};
 use crate::layout::{EventCtx, FlexDirection, LayoutCtx, RenderCtx};
 use crate::render::Renderer;
-use crate::style::{CrossAlign, Position};
+use crate::style::{Anchor, CrossAlign, Position, Visibility};
 use crate::widget::traits::Widget;
 
 /// Marker type for an empty child list.
@@ -195,6 +195,14 @@ impl<State, Msg> ChildList<State, Msg> for EmptyChildren {
     }
 }
 
+fn visible_focus_count<State, Msg, W: Widget<State, Msg>>(widget: &W, state: &State) -> usize {
+    if widget.widget_style().visibility != Visibility::Visible {
+        0
+    } else {
+        widget.focus_count(state)
+    }
+}
+
 fn accumulate_widget_metrics<State, Msg, W: Widget<State, Msg>>(
     widget: &W,
     state: &State,
@@ -206,6 +214,9 @@ fn accumulate_widget_metrics<State, Msg, W: Widget<State, Msg>>(
     let slot = metrics.child_count;
     metrics.child_count = metrics.child_count.saturating_add(1);
     let style = widget.widget_style();
+    if style.visibility == Visibility::Gone {
+        return;
+    }
     if matches!(style.position, Position::Flow) {
         let child_size = widget.measure(state, available, ctx);
         if let Some(cell) = metrics.child_sizes.get_mut(slot)
@@ -247,15 +258,32 @@ fn compute_child_rect<State, Msg, W: Widget<State, Msg>>(
 ) -> (Rect, Option<(i32, i32)>) {
     let style = widget.widget_style();
     match style.position {
-        Position::Absolute { x, y } => {
+        Position::Absolute { anchor, x, y } => {
             let measured = cached_measured
                 .unwrap_or_else(|| widget.measure(state, content_rect.size, layout_ctx));
             let w = style.width.resolve(content_rect.size.width).unwrap_or(measured.width);
             let h = style.height.resolve(content_rect.size.height).unwrap_or(measured.height);
-            let rect = Rect::from_origin_size(content_rect.origin.offset(x, y), Size::new(w, h));
+            let rem_w = content_rect.size.width.saturating_sub(w) as i32;
+            let rem_h = content_rect.size.height.saturating_sub(h) as i32;
+            let (ax, ay) = match anchor {
+                Anchor::TopLeft => (0, 0),
+                Anchor::TopCenter => (rem_w / 2, 0),
+                Anchor::TopRight => (rem_w, 0),
+                Anchor::CenterLeft => (0, rem_h / 2),
+                Anchor::Center => (rem_w / 2, rem_h / 2),
+                Anchor::CenterRight => (rem_w, rem_h / 2),
+                Anchor::BottomLeft => (0, rem_h),
+                Anchor::BottomCenter => (rem_w / 2, rem_h),
+                Anchor::BottomRight => (rem_w, rem_h),
+            };
+            let origin = content_rect
+                .origin
+                .offset(ax.saturating_add(i32::from(x)), ay.saturating_add(i32::from(y)));
+            let rect = Rect::from_origin_size(origin, Size::new(w, h));
             (rect, None)
         }
         Position::Flow => {
+            let eff_cross = style.align_self.unwrap_or(cross_align);
             let measured = cached_measured
                 .unwrap_or_else(|| widget.measure(state, content_rect.size, layout_ctx));
             let grow_extra = u32::from(style.flex_grow).saturating_mul(extra_per_grow);
@@ -268,7 +296,7 @@ fn compute_child_rect<State, Msg, W: Widget<State, Msg>>(
                     } else {
                         base_h
                     };
-                    let final_w = match cross_align {
+                    let final_w = match eff_cross {
                         CrossAlign::Stretch => {
                             style.width.resolve(content_rect.size.width).unwrap_or(content_rect.size.width)
                         }
@@ -283,7 +311,7 @@ fn compute_child_rect<State, Msg, W: Widget<State, Msg>>(
                     } else {
                         base_w
                     };
-                    let final_h = match cross_align {
+                    let final_h = match eff_cross {
                         CrossAlign::Stretch => {
                             style.height.resolve(content_rect.size.height).unwrap_or(content_rect.size.height)
                         }
@@ -296,7 +324,7 @@ fn compute_child_rect<State, Msg, W: Widget<State, Msg>>(
             let item_start = *cursor_main;
             let origin = match dir {
                 FlexDirection::Column => {
-                    let cross_offset = match cross_align {
+                    let cross_offset = match eff_cross {
                         CrossAlign::Start | CrossAlign::Stretch => 0,
                         CrossAlign::Center => {
                             (content_rect.size.width.saturating_sub(w) / 2) as i32
@@ -309,7 +337,7 @@ fn compute_child_rect<State, Msg, W: Widget<State, Msg>>(
                     )
                 }
                 FlexDirection::Row => {
-                    let cross_offset = match cross_align {
+                    let cross_offset = match eff_cross {
                         CrossAlign::Start | CrossAlign::Stretch => 0,
                         CrossAlign::Center => {
                             (content_rect.size.height.saturating_sub(h) / 2) as i32
@@ -353,6 +381,10 @@ fn render_one_child<State, Msg, R: Renderer, W: Widget<State, Msg>>(
 ) -> Result<(), R::Error> {
     let slot = *child_idx;
     *child_idx = child_idx.saturating_add(1);
+    let vis = widget.widget_style().visibility;
+    if vis == Visibility::Gone {
+        return Ok(());
+    }
     let cached_measured = child_sizes.get(slot).and_then(|&(w, h)| {
         if w != u16::MAX && h != u16::MAX {
             Some(Size::new(u32::from(w), u32::from(h)))
@@ -378,6 +410,9 @@ fn render_one_child<State, Msg, R: Renderer, W: Widget<State, Msg>>(
         cached_measured,
         &layout_ctx,
     );
+    if vis == Visibility::Hidden {
+        return Ok(());
+    }
 
     // Off-band culling: skip rendering subtrees outside the active raster clip band,
     // while ALWAYS keeping `ctx.focus_cursor` synchronized on subsequent bands so widgets
@@ -418,6 +453,10 @@ fn handle_one_child_event<State, Msg, W: Widget<State, Msg>>(
     event: UiEvent,
     ctx: &mut EventCtx<'_>,
 ) -> EventResult<Msg> {
+    let vis = widget.widget_style().visibility;
+    if vis == Visibility::Gone {
+        return EventResult::Ignored;
+    }
     let layout_ctx = LayoutCtx {
         theme: ctx.theme,
         inherited: ctx.inherited,
@@ -436,6 +475,9 @@ fn handle_one_child_event<State, Msg, W: Widget<State, Msg>>(
         None,
         &layout_ctx,
     );
+    if vis == Visibility::Hidden {
+        return EventResult::Ignored;
+    }
     widget.handle_event(state, rect, event, ctx)
 }
 
@@ -459,7 +501,7 @@ where
     fn focus_count(&self, state: &State) -> usize {
         self.head
             .focus_count(state)
-            .saturating_add(self.tail.focus_count(state))
+            .saturating_add(visible_focus_count(&self.tail, state))
     }
 
     fn render_children<R: Renderer>(
@@ -604,7 +646,7 @@ macro_rules! impl_child_list_tuple {
             fn focus_count(&self, state: &State) -> usize {
                 let mut total = 0usize;
                 $(
-                    total = total.saturating_add(self.$idx.focus_count(state));
+                    total = total.saturating_add(visible_focus_count(&self.$idx, state));
                 )+
                 total
             }

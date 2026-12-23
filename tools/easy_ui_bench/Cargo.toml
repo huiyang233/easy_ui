@@ -1,0 +1,20 @@
+[package]
+name = "easy_ui_bench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Zero-dependency performance & RAM footprint benchmark suite and regression gate for Easy UI"
+publish = false
+
+[features]
+default = []
+fast-shapes = ["easy_ui_core/fast-shapes"]
+
+[dependencies]
+easy_ui_core.workspace = true
+easy_ui_soft.workspace = true
+
+[lints]
+workspace = true

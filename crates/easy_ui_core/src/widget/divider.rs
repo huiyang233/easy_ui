@@ -1,22 +1,21 @@
 //! `Divider` horizontal/vertical separator widget.
 
 use crate::geometry::{Rect, Size};
-use crate::impl_styled;
 use crate::layout::{LayoutCtx, RenderCtx};
 use crate::render::Renderer;
-use crate::style::{Axis, Style};
+use crate::style::{Axis, Style, StyleRef, Styled};
 use crate::theme::{ColorToken, ColorValue};
 use crate::widget::traits::Widget;
 
-/// Horizontal or vertical divider widget.
-pub struct Divider {
+/// Horizontal or vertical divider widget (supports `.static_style(&'static Style)`).
+pub struct Divider<S: StyleRef = Style> {
     axis: Axis,
     thickness: u16,
     color: Option<ColorValue>,
-    style: Style,
+    style: S,
 }
 
-impl Divider {
+impl Divider<Style> {
     /// Creates a horizontal divider (spans parent width by default, `1px` thick).
     #[must_use]
     pub const fn horizontal() -> Self {
@@ -38,6 +37,19 @@ impl Divider {
             style: Style::new(),
         }
     }
+}
+
+impl<S: StyleRef> Divider<S> {
+    /// Replaces the divider's style with a Flash-resident `&'static Style` pointer.
+    #[must_use]
+    pub fn static_style(self, style: &'static Style) -> Divider<&'static Style> {
+        Divider {
+            axis: self.axis,
+            thickness: self.thickness,
+            color: self.color,
+            style,
+        }
+    }
 
     /// Sets the divider thickness in pixels.
     #[must_use]
@@ -54,32 +66,43 @@ impl Divider {
     }
 }
 
-impl_styled!(Divider, style);
+impl Styled for Divider<Style> {
+    #[inline]
+    fn style_mut(&mut self) -> &mut Style {
+        &mut self.style
+    }
 
-impl<State, Msg> Widget<State, Msg> for Divider {
-    fn widget_style(&self) -> &Style {
+    #[inline]
+    fn style_ref(&self) -> &Style {
         &self.style
+    }
+}
+
+impl<State, Msg, S: StyleRef> Widget<State, Msg> for Divider<S> {
+    fn widget_style(&self) -> &Style {
+        self.style.as_style()
     }
 
     fn measure(&self, _state: &State, available: Size, _ctx: &LayoutCtx<'_>) -> Size {
+        let style = self.style.as_style();
         let t = u32::from(self.thickness);
         match self.axis {
             Axis::Horizontal | Axis::Both => Size::new(
-                self.style
+                style
                     .width
                     .resolve(available.width)
                     .unwrap_or(available.width),
-                self.style
+                style
                     .height
                     .resolve(available.height)
-                    .unwrap_or(t.saturating_add(self.style.padding.vertical())),
+                    .unwrap_or(t.saturating_add(style.padding.vertical())),
             ),
             Axis::Vertical => Size::new(
-                self.style
+                style
                     .width
                     .resolve(available.width)
-                    .unwrap_or(t.saturating_add(self.style.padding.horizontal())),
-                self.style
+                    .unwrap_or(t.saturating_add(style.padding.horizontal())),
+                style
                     .height
                     .resolve(available.height)
                     .unwrap_or(available.height),
@@ -93,7 +116,7 @@ impl<State, Msg> Widget<State, Msg> for Divider {
         rect: Rect,
         ctx: &mut RenderCtx<'_, '_, R>,
     ) -> Result<(), R::Error> {
-        let content = rect.inset(self.style.padding);
+        let content = rect.inset(self.style.as_style().padding);
         let color = self
             .color
             .map(|c| c.resolve(ctx.theme))

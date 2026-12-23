@@ -1,16 +1,15 @@
 //! `Slider` widget (supports continuous touch click/drag and stepped encoder/keyboard adjustment).
 
 use crate::geometry::{Point, Rect, Size};
-use crate::impl_styled;
 use crate::input::{EventResult, PointerEvent, UiEvent};
 use crate::layout::{EditNavAction, EventCtx, LayoutCtx, RenderCtx};
 use crate::render::Renderer;
-use crate::style::Style;
+use crate::style::{Style, StyleRef, Styled};
 use crate::theme::ColorToken;
 use crate::widget::traits::Widget;
 
-/// Continuous / stepped numeric slider widget.
-pub struct Slider<State, Msg> {
+/// Continuous / stepped numeric slider widget (supports `.static_style(&'static Style)`).
+pub struct Slider<State, Msg, S: StyleRef = Style> {
     value_fn: fn(&State) -> i32,
     min: i32,
     max: i32,
@@ -18,10 +17,10 @@ pub struct Slider<State, Msg> {
     on_change: Option<fn(i32) -> Msg>,
     on_change_state: Option<fn(&mut State, i32)>,
     dragging: bool,
-    style: Style,
+    style: S,
 }
 
-impl<State, Msg> Slider<State, Msg> {
+impl<State, Msg> Slider<State, Msg, Style> {
     /// Create a slider widget with value range `[min, max]`.
     #[must_use]
     pub const fn new(value_fn: fn(&State) -> i32, min: i32, max: i32) -> Self {
@@ -34,6 +33,23 @@ impl<State, Msg> Slider<State, Msg> {
             on_change_state: None,
             dragging: false,
             style: Style::new(),
+        }
+    }
+}
+
+impl<State, Msg, S: StyleRef> Slider<State, Msg, S> {
+    /// Replaces the slider's style with a Flash-resident `&'static Style` pointer.
+    #[must_use]
+    pub fn static_style(self, style: &'static Style) -> Slider<State, Msg, &'static Style> {
+        Slider {
+            value_fn: self.value_fn,
+            min: self.min,
+            max: self.max,
+            step: self.step,
+            on_change: self.on_change,
+            on_change_state: self.on_change_state,
+            dragging: self.dragging,
+            style,
         }
     }
 
@@ -59,7 +75,7 @@ impl<State, Msg> Slider<State, Msg> {
     }
 
     fn value_from_x(&self, rect: Rect, x: i32) -> i32 {
-        let content = rect.inset(self.style.padding);
+        let content = rect.inset(self.style.as_style().padding);
         let left = content.left().saturating_add(9);
         let right = content.right().saturating_sub(9);
         let span = right.saturating_sub(left).max(1);
@@ -73,25 +89,35 @@ impl<State, Msg> Slider<State, Msg> {
     }
 }
 
-impl_styled!(Slider<State, Msg>, style);
+impl<State, Msg> Styled for Slider<State, Msg, Style> {
+    #[inline]
+    fn style_mut(&mut self) -> &mut Style {
+        &mut self.style
+    }
 
-impl<State, Msg> Widget<State, Msg> for Slider<State, Msg> {
-    fn widget_style(&self) -> &Style {
+    #[inline]
+    fn style_ref(&self) -> &Style {
         &self.style
+    }
+}
+
+impl<State, Msg, S: StyleRef> Widget<State, Msg> for Slider<State, Msg, S> {
+    fn widget_style(&self) -> &Style {
+        self.style.as_style()
     }
 
     fn measure(&self, _state: &State, available: Size, _ctx: &LayoutCtx<'_>) -> Size {
-        let w = self
-            .style
+        let style = self.style.as_style();
+        let w = style
             .width
             .resolve(available.width)
             .unwrap_or(available.width.min(180));
-        let h = self.style.height.resolve(available.height).unwrap_or(24);
+        let h = style.height.resolve(available.height).unwrap_or(24);
         Size::new(w, h)
     }
 
     fn focus_count(&self, _state: &State) -> usize {
-        if self.style.disabled == Some(true) { 0 } else { 1 }
+        if self.style.as_style().disabled == Some(true) { 0 } else { 1 }
     }
 
     fn render<R: Renderer>(
@@ -100,12 +126,12 @@ impl<State, Msg> Widget<State, Msg> for Slider<State, Msg> {
         rect: Rect,
         ctx: &mut RenderCtx<'_, '_, R>,
     ) -> Result<(), R::Error> {
-        let inherited = ctx.inherited.inherit(&self.style);
+        let inherited = ctx.inherited.inherit(self.style.as_style());
         if !inherited.disabled {
             let _ = ctx.next_focus_slot(rect);
         }
 
-        let content = rect.inset(self.style.padding);
+        let content = rect.inset(self.style.as_style().padding);
         let track_h = 6u32;
         let cy = content.top().saturating_add((content.size.height / 2) as i32);
         let track_left = content.left().saturating_add(9);
@@ -152,7 +178,7 @@ impl<State, Msg> Widget<State, Msg> for Slider<State, Msg> {
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
     ) -> EventResult<Msg> {
-        let inherited = ctx.inherited.inherit(&self.style);
+        let inherited = ctx.inherited.inherit(self.style.as_style());
         if inherited.disabled {
             return EventResult::Ignored;
         }

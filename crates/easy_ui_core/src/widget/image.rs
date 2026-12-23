@@ -2,10 +2,9 @@
 
 use crate::color::{Color, Rgb565};
 use crate::geometry::{Point, Rect, Size};
-use crate::impl_styled;
 use crate::layout::{LayoutCtx, RenderCtx};
 use crate::render::{Renderer, render_box};
-use crate::style::Style;
+use crate::style::{Style, StyleRef, Styled};
 use crate::theme::{ColorToken, ColorValue};
 use crate::widget::traits::Widget;
 
@@ -261,15 +260,15 @@ pub(crate) fn render_image_data<R: Renderer>(
     Ok(())
 }
 
-/// Image widget supporting zero-copy rendering of `RGBA8` / `RGB565` / `Alpha8` / `Mono` buffers.
-pub struct Image<'a> {
+/// Image widget supporting zero-copy rendering of `RGBA8` / `RGB565` / `Alpha8` / `Mono` buffers and `.static_style(&'static Style)`.
+pub struct Image<'a, S: StyleRef = Style> {
     data: ImageData<'a>,
     fit: ImageFit,
     tint: Option<ColorValue>,
-    style: Style,
+    style: S,
 }
 
-impl<'a> Image<'a> {
+impl<'a> Image<'a, Style> {
     /// Creates an image widget.
     #[must_use]
     pub const fn new(data: ImageData<'a>) -> Self {
@@ -278,6 +277,19 @@ impl<'a> Image<'a> {
             fit: ImageFit::Contain,
             tint: None,
             style: Style::new(),
+        }
+    }
+}
+
+impl<'a, S: StyleRef> Image<'a, S> {
+    /// Replaces the image's style with a Flash-resident `&'static Style` pointer.
+    #[must_use]
+    pub fn static_style(self, style: &'static Style) -> Image<'a, &'static Style> {
+        Image {
+            data: self.data,
+            fit: self.fit,
+            tint: self.tint,
+            style,
         }
     }
 
@@ -296,22 +308,33 @@ impl<'a> Image<'a> {
     }
 }
 
-impl_styled!(Image<'a>, style);
+impl Styled for Image<'_, Style> {
+    #[inline]
+    fn style_mut(&mut self) -> &mut Style {
+        &mut self.style
+    }
 
-impl<State, Msg> Widget<State, Msg> for Image<'_> {
-    fn widget_style(&self) -> &Style {
+    #[inline]
+    fn style_ref(&self) -> &Style {
         &self.style
+    }
+}
+
+impl<State, Msg, S: StyleRef> Widget<State, Msg> for Image<'_, S> {
+    fn widget_style(&self) -> &Style {
+        self.style.as_style()
     }
 
     fn measure(&self, _state: &State, available: Size, _ctx: &LayoutCtx<'_>) -> Size {
-        let default_w = u32::from(self.data.width).saturating_add(self.style.padding.horizontal());
-        let default_h = u32::from(self.data.height).saturating_add(self.style.padding.vertical());
+        let style = self.style.as_style();
+        let default_w = u32::from(self.data.width).saturating_add(style.padding.horizontal());
+        let default_h = u32::from(self.data.height).saturating_add(style.padding.vertical());
         Size::new(
-            self.style
+            style
                 .width
                 .resolve(available.width)
                 .unwrap_or(default_w.min(available.width)),
-            self.style
+            style
                 .height
                 .resolve(available.height)
                 .unwrap_or(default_h.min(available.height)),
@@ -324,19 +347,19 @@ impl<State, Msg> Widget<State, Msg> for Image<'_> {
         rect: Rect,
         ctx: &mut RenderCtx<'_, '_, R>,
     ) -> Result<(), R::Error> {
-        render_image_data(self.data, self.fit, self.tint, &self.style, rect, ctx)
+        render_image_data(self.data, self.fit, self.tint, self.style.as_style(), rect, ctx)
     }
 }
 
-/// Dynamic image widget borrowing `Option<ImageData<'_>>` from `&State` each frame for dynamic or decoded images.
-pub struct DynamicImage<State> {
+/// Dynamic image widget borrowing `Option<ImageData<'_>>` from `&State` each frame (supports `.static_style(&'static Style)`).
+pub struct DynamicImage<State, S: StyleRef = Style> {
     getter: fn(&State) -> Option<ImageData<'_>>,
     fit: ImageFit,
     tint: Option<ColorValue>,
-    style: Style,
+    style: S,
 }
 
-impl<State> DynamicImage<State> {
+impl<State> DynamicImage<State, Style> {
     /// Creates a dynamic image widget.
     #[must_use]
     pub const fn new(getter: fn(&State) -> Option<ImageData<'_>>) -> Self {
@@ -345,6 +368,19 @@ impl<State> DynamicImage<State> {
             fit: ImageFit::Contain,
             tint: None,
             style: Style::new(),
+        }
+    }
+}
+
+impl<State, S: StyleRef> DynamicImage<State, S> {
+    /// Replaces the dynamic image's style with a Flash-resident `&'static Style` pointer.
+    #[must_use]
+    pub fn static_style(self, style: &'static Style) -> DynamicImage<State, &'static Style> {
+        DynamicImage {
+            getter: self.getter,
+            fit: self.fit,
+            tint: self.tint,
+            style,
         }
     }
 
@@ -363,26 +399,37 @@ impl<State> DynamicImage<State> {
     }
 }
 
-impl_styled!(DynamicImage<State>, style);
+impl<State> Styled for DynamicImage<State, Style> {
+    #[inline]
+    fn style_mut(&mut self) -> &mut Style {
+        &mut self.style
+    }
 
-impl<State, Msg> Widget<State, Msg> for DynamicImage<State> {
-    fn widget_style(&self) -> &Style {
+    #[inline]
+    fn style_ref(&self) -> &Style {
         &self.style
+    }
+}
+
+impl<State, Msg, S: StyleRef> Widget<State, Msg> for DynamicImage<State, S> {
+    fn widget_style(&self) -> &Style {
+        self.style.as_style()
     }
 
     fn measure(&self, state: &State, available: Size, _ctx: &LayoutCtx<'_>) -> Size {
+        let style = self.style.as_style();
         let (dw, dh) = (self.getter)(state).map_or((32u32, 32u32), |d| {
             (
-                u32::from(d.width).saturating_add(self.style.padding.horizontal()),
-                u32::from(d.height).saturating_add(self.style.padding.vertical()),
+                u32::from(d.width).saturating_add(style.padding.horizontal()),
+                u32::from(d.height).saturating_add(style.padding.vertical()),
             )
         });
         Size::new(
-            self.style
+            style
                 .width
                 .resolve(available.width)
                 .unwrap_or(dw.min(available.width)),
-            self.style
+            style
                 .height
                 .resolve(available.height)
                 .unwrap_or(dh.min(available.height)),
@@ -395,10 +442,11 @@ impl<State, Msg> Widget<State, Msg> for DynamicImage<State> {
         rect: Rect,
         ctx: &mut RenderCtx<'_, '_, R>,
     ) -> Result<(), R::Error> {
+        let style = self.style.as_style();
         if let Some(data) = (self.getter)(state) {
-            render_image_data(data, self.fit, self.tint, &self.style, rect, ctx)
+            render_image_data(data, self.fit, self.tint, style, rect, ctx)
         } else {
-            let _ = render_box(ctx.renderer, rect, &self.style, ctx.theme)?;
+            let _ = render_box(ctx.renderer, rect, style, ctx.theme)?;
             Ok(())
         }
     }

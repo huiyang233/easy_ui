@@ -1,29 +1,61 @@
-//! Focusable button widget supporting click, long-press, focus overlay tinting, direct state mutation, and unified box-model rendering.
+//! Focusable button widget supporting click, long-press, unified `VisualOverride` / `StateStyles`,
+//! Flash-resident `&'static Style` (`Button::new_static`), direct state mutation, and box-model rendering.
 
 use crate::geometry::{Edges, Point, Rect, Size};
-use crate::impl_styled;
 use crate::input::{EventResult, NavEvent, PointerEvent, UiEvent};
 use crate::layout::{EventCtx, LayoutCtx, RenderCtx};
 use crate::render::{Renderer, render_box};
-use crate::style::{Border, Style};
-use crate::theme::{ColorToken, ColorValue};
+use crate::style::{
+    Background, Border, InheritedStyle, StateStyles, Style, StyleRef, Styled, VisualOverride,
+};
+use crate::theme::{ColorToken, ColorValue, Theme};
 use crate::widget::traits::Widget;
 
-/// Interactive button widget supporting both `on_click(Msg)` and `on_click_state(|s: &mut State| ...)`.
+fn apply_visual_override(
+    draw_style: &mut Style,
+    base_inherited: InheritedStyle,
+    theme: &Theme,
+    ov: VisualOverride,
+) {
+    if let Some(bg_ov) = ov.bg {
+        let base_bg = draw_style
+            .bg
+            .map_or_else(|| theme.color(ColorToken::Surface), |b| b.resolve_primary_color(theme));
+        draw_style.bg = Some(Background::Solid(ColorValue::Custom(
+            bg_ov.resolve_over(base_bg, theme),
+        )));
+    }
+    if let Some(tc_ov) = ov.text_color {
+        let base_tc = base_inherited.resolved_text_color(theme);
+        draw_style.text_color = Some(ColorValue::Custom(tc_ov.resolve_over(base_tc, theme)));
+    }
+    if let Some(border_ov) = ov.border {
+        let base_bc = draw_style
+            .border
+            .map_or_else(|| theme.color(ColorToken::Border), |b| b.color.resolve(theme));
+        draw_style.border = Some(Border::with_sides(
+            u16::from(border_ov.width),
+            ColorValue::Custom(border_ov.color.resolve_over(base_bc, theme)),
+            border_ov.sides,
+        ));
+    }
+}
+
+/// Interactive button widget supporting `on_click(Msg)`, `on_click_state(|s: &mut State| ...)`,
+/// Flash-resident `StateStyles`, and optional `&'static Style` (`Button::new_static`).
 #[derive(Clone, Debug)]
-pub struct Button<'a, State, Msg: Copy> {
+pub struct Button<'a, State, Msg: Copy, S: StyleRef = Style> {
     text: &'a str,
     on_click: Option<Msg>,
     on_click_state: Option<fn(&mut State)>,
     on_long_press: Option<Msg>,
     pressed: bool,
-    style: Style,
-    focus_bg: Option<ColorValue>,
-    focus_text_color: Option<ColorValue>,
-    focus_border: Option<Border>,
+    style: S,
+    focus_override: VisualOverride,
+    state_styles: Option<&'static StateStyles>,
 }
 
-impl<'a, State, Msg: Copy> Button<'a, State, Msg> {
+impl<'a, State, Msg: Copy> Button<'a, State, Msg, Style> {
     /// Creates a button with default theme styling.
     #[must_use]
     pub const fn new(text: &'a str) -> Self {
@@ -38,9 +70,45 @@ impl<'a, State, Msg: Copy> Button<'a, State, Msg> {
                 .text_color(ColorValue::Token(ColorToken::OnPrimary))
                 .radius(6)
                 .padding(Edges::xy(12, 8)),
-            focus_bg: None,
-            focus_text_color: None,
-            focus_border: None,
+            focus_override: VisualOverride::new(),
+            state_styles: None,
+        }
+    }
+}
+
+impl<'a, State, Msg: Copy> Button<'a, State, Msg, &'static Style> {
+    /// Creates a button backed by a Flash-resident `&'static Style` pointer (saves ~56 B RAM per button on 32-bit MCUs).
+    #[must_use]
+    pub const fn new_static(text: &'a str, style: &'static Style) -> Self {
+        Self {
+            text,
+            on_click: None,
+            on_click_state: None,
+            on_long_press: None,
+            pressed: false,
+            style,
+            focus_override: VisualOverride::new(),
+            state_styles: None,
+        }
+    }
+}
+
+impl<'a, State, Msg: Copy, S: StyleRef> Button<'a, State, Msg, S> {
+    /// Replaces the button's style with a Flash-resident `&'static Style` pointer (saves ~58 B RAM on 32-bit MCUs).
+    #[must_use]
+    pub fn static_style(
+        self,
+        style: &'static Style,
+    ) -> Button<'a, State, Msg, &'static Style> {
+        Button {
+            text: self.text,
+            on_click: self.on_click,
+            on_click_state: self.on_click_state,
+            on_long_press: self.on_long_press,
+            pressed: self.pressed,
+            style,
+            focus_override: self.focus_override,
+            state_styles: self.state_styles,
         }
     }
 
@@ -68,52 +136,72 @@ impl<'a, State, Msg: Copy> Button<'a, State, Msg> {
     /// Sets the background color when focused (supports `ColorToken`, `Color`, or `ColorValue::overlay`).
     #[must_use]
     pub fn focus_bg(mut self, color: impl Into<ColorValue>) -> Self {
-        self.focus_bg = Some(color.into());
+        self.focus_override.bg = Some(color.into());
         self
     }
 
     /// Sets the text color when focused.
     #[must_use]
     pub fn focus_text_color(mut self, color: impl Into<ColorValue>) -> Self {
-        self.focus_text_color = Some(color.into());
+        self.focus_override.text_color = Some(color.into());
         self
     }
 
     /// Sets the border style when focused.
     #[must_use]
     pub fn focus_border(mut self, width: u16, color: impl Into<ColorValue>) -> Self {
-        self.focus_border = Some(Border::new(width, color.into()));
+        self.focus_override.border = Some(Border::new(width, color.into()));
         self
     }
 
-    /// Applies focus-state background, text color, and border overrides from a `Style`.
+    /// Applies focus-state background, text color, and border overrides from a [`Style`].
     #[must_use]
     pub const fn focus_style(mut self, style: Style) -> Self {
-        self.focus_bg = style.bg;
-        self.focus_text_color = style.text_color;
-        self.focus_border = style.border;
+        self.focus_override = VisualOverride::from_style(style);
+        self
+    }
+
+    /// Attaches a Flash-resident [`StateStyles`] bundle for focused, pressed, and disabled overrides.
+    #[must_use]
+    pub const fn state_styles(mut self, styles: &'static StateStyles) -> Self {
+        self.state_styles = Some(styles);
         self
     }
 }
 
-impl_styled!(Button<'a, State, Msg>, style where Msg: Copy);
+impl<State, Msg: Copy> Styled for Button<'_, State, Msg, Style> {
+    #[inline]
+    fn style_mut(&mut self) -> &mut Style {
+        &mut self.style
+    }
 
-impl<State, Msg: Copy> Widget<State, Msg> for Button<'_, State, Msg> {
-    fn widget_style(&self) -> &Style {
+    #[inline]
+    fn style_ref(&self) -> &Style {
         &self.style
+    }
+}
+
+impl<State, Msg: Copy, S: StyleRef> Widget<State, Msg> for Button<'_, State, Msg, S> {
+    fn widget_style(&self) -> &Style {
+        self.style.as_style()
     }
 
     fn measure(&self, _state: &State, _available: Size, ctx: &LayoutCtx<'_>) -> Size {
-        let inherited = ctx.inherited.inherit(&self.style);
+        let style = self.style.as_style();
+        let inherited = ctx.inherited.inherit(style);
         let text_size = ctx.measure_text(self.text, inherited.font);
         Size::new(
-            text_size.width.saturating_add(self.style.padding.horizontal()),
-            text_size.height.saturating_add(self.style.padding.vertical()),
+            text_size.width.saturating_add(style.padding.horizontal()),
+            text_size.height.saturating_add(style.padding.vertical()),
         )
     }
 
     fn focus_count(&self, _state: &State) -> usize {
-        if self.style.disabled == Some(true) { 0 } else { 1 }
+        if self.style.as_style().disabled == Some(true) {
+            0
+        } else {
+            1
+        }
     }
 
     fn render<R: Renderer>(
@@ -122,35 +210,50 @@ impl<State, Msg: Copy> Widget<State, Msg> for Button<'_, State, Msg> {
         rect: Rect,
         ctx: &mut RenderCtx<'_, '_, R>,
     ) -> Result<(), R::Error> {
-        let mut draw_style = self.style;
-        let base_inherited = ctx.inherited.inherit(&self.style);
+        let base_style = *self.style.as_style();
+        let mut draw_style = base_style;
+        let base_inherited = ctx.inherited.inherit(&base_style);
         let is_focused = !base_inherited.disabled && ctx.next_focus_slot(rect);
 
-        if is_focused {
-            if let Some(bg_ov) = self.focus_bg {
-                let base_bg = draw_style
-                    .bg
-                    .map_or_else(|| ctx.theme.color(ColorToken::Surface), |c| c.resolve(ctx.theme));
-                draw_style.bg = Some(ColorValue::Custom(bg_ov.resolve_over(base_bg, ctx.theme)));
+        if base_inherited.disabled {
+            if let Some(states) = self.state_styles {
+                apply_visual_override(&mut draw_style, base_inherited, ctx.theme, states.disabled);
             }
-            if let Some(tc_ov) = self.focus_text_color {
-                let base_tc = base_inherited.resolved_text_color(ctx.theme);
-                draw_style.text_color =
-                    Some(ColorValue::Custom(tc_ov.resolve_over(base_tc, ctx.theme)));
+        } else {
+            if is_focused {
+                if let Some(states) = self.state_styles {
+                    apply_visual_override(
+                        &mut draw_style,
+                        base_inherited,
+                        ctx.theme,
+                        states.focused,
+                    );
+                }
+                if !self.focus_override.is_empty() {
+                    apply_visual_override(
+                        &mut draw_style,
+                        base_inherited,
+                        ctx.theme,
+                        self.focus_override,
+                    );
+                }
             }
-            if let Some(border_ov) = self.focus_border {
-                let base_bc = draw_style
-                    .border
-                    .map_or_else(|| ctx.theme.color(ColorToken::Border), |b| b.color.resolve(ctx.theme));
-                draw_style.border = Some(Border::new(
-                    border_ov.width,
-                    ColorValue::Custom(border_ov.color.resolve_over(base_bc, ctx.theme)),
-                ));
-            }
-        }
 
-        if self.pressed {
-            draw_style.border = Some(Border::new(2, ColorValue::Token(ColorToken::FocusRing)));
+            if self.pressed {
+                if let Some(states) = self.state_styles
+                    && !states.pressed.is_empty()
+                {
+                    apply_visual_override(
+                        &mut draw_style,
+                        base_inherited,
+                        ctx.theme,
+                        states.pressed,
+                    );
+                } else {
+                    draw_style.border =
+                        Some(Border::new(2, ColorValue::Token(ColorToken::FocusRing)));
+                }
+            }
         }
 
         let inherited = ctx.inherited.inherit(&draw_style);
@@ -173,7 +276,7 @@ impl<State, Msg: Copy> Widget<State, Msg> for Button<'_, State, Msg> {
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
     ) -> EventResult<Msg> {
-        let inherited = ctx.inherited.inherit(&self.style);
+        let inherited = ctx.inherited.inherit(self.style.as_style());
         if inherited.disabled {
             return EventResult::Ignored;
         }

@@ -1,12 +1,14 @@
-//! Unified `Styled` trait and `impl_styled!` macro to avoid handwriting style setters on every widget.
+//! Unified `Styled`, `ContainerStyled`, and `ScrollStyled` traits + declarative impl macros.
 
 use crate::geometry::{Edges, Length, Px};
 use crate::style::types::{
-    Axis, Border, CrossAlign, FontId, MainAlign, Overflow, Position, Style,
+    Anchor, Axis, Background, Border, BorderSides, CrossAlign, FontId, GradientDir, LayoutStyle,
+    MainAlign, Overflow, Position, Style, TextAlign, Visibility,
 };
 use crate::theme::{ColorToken, ColorValue};
 
-/// Provides a unified API for replacing (`.style()`) and partially modifying (`.overflow()`, `.bg()`, etc.) styles across all widgets.
+/// Provides a unified API for replacing (`.style()`) and partially modifying visual & box styles
+/// across all widgets.
 pub trait Styled: Sized {
     /// Returns a mutable reference to the inner style.
     fn style_mut(&mut self) -> &mut Style;
@@ -18,6 +20,14 @@ pub trait Styled: Sized {
     #[must_use]
     fn style(mut self, style: Style) -> Self {
         *self.style_mut() = style;
+        self
+    }
+
+    /// Merges `override_style` on top of the current style (only explicit fields override).
+    #[must_use]
+    fn merge_style(mut self, override_style: Style) -> Self {
+        let merged = self.style_ref().merge(override_style);
+        *self.style_mut() = merged;
         self
     }
 
@@ -44,10 +54,23 @@ pub trait Styled: Sized {
         self
     }
 
-    /// Sets absolute positioning.
+    /// Sets top-left absolute positioning.
     #[must_use]
     fn absolute(mut self, x: i32, y: i32) -> Self {
-        self.style_mut().position = Position::Absolute { x, y };
+        let cx = x.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+        let cy = y.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+        self.style_mut().position = Position::Absolute {
+            anchor: Anchor::TopLeft,
+            x: cx,
+            y: cy,
+        };
+        self
+    }
+
+    /// Sets anchored absolute positioning.
+    #[must_use]
+    fn absolute_anchored(mut self, anchor: Anchor, x: i16, y: i16) -> Self {
+        self.style_mut().position = Position::Absolute { anchor, x, y };
         self
     }
 
@@ -65,49 +88,26 @@ pub trait Styled: Sized {
         self
     }
 
-    /// Sets the spacing between child items.
+    /// Sets the background fill (accepts `ColorToken`, `Color`, `ColorValue`, or `Background`).
     #[must_use]
-    fn gap(mut self, gap: Px) -> Self {
-        self.style_mut().gap = gap.0;
+    fn bg(mut self, background: impl Into<Background>) -> Self {
+        self.style_mut().bg = Some(background.into());
         self
     }
 
-    /// Sets main-axis alignment.
+    /// Sets a two-color linear gradient background.
     #[must_use]
-    fn main_align(mut self, align: MainAlign) -> Self {
-        self.style_mut().main_align = align;
-        self
-    }
-
-    /// Sets cross-axis alignment.
-    #[must_use]
-    fn cross_align(mut self, align: CrossAlign) -> Self {
-        self.style_mut().cross_align = align;
-        self
-    }
-
-    /// Sets the overflow clipping and scrolling policy (CSS `overflow` style).
-    #[must_use]
-    fn overflow(mut self, overflow: Overflow) -> Self {
-        self.style_mut().overflow = overflow;
-        self
-    }
-
-    /// Convenience toggle: enables or disables vertical scrolling.
-    #[must_use]
-    fn scrollable(mut self, enabled: bool) -> Self {
-        self.style_mut().overflow = if enabled {
-            Overflow::Auto(Axis::Vertical)
-        } else {
-            Overflow::Hidden
-        };
-        self
-    }
-
-    /// Sets the background color (accepts `ColorToken`, `Color`, or `ColorValue::overlay`).
-    #[must_use]
-    fn bg(mut self, color: impl Into<ColorValue>) -> Self {
-        self.style_mut().bg = Some(color.into());
+    fn bg_gradient(
+        mut self,
+        start: impl Into<ColorValue>,
+        end: impl Into<ColorValue>,
+        dir: GradientDir,
+    ) -> Self {
+        self.style_mut().bg = Some(Background::Gradient {
+            start: start.into(),
+            end: end.into(),
+            dir,
+        });
         self
     }
 
@@ -118,10 +118,29 @@ pub trait Styled: Sized {
         self
     }
 
-    /// Sets the border style.
+    /// Sets a four-sided border style.
     #[must_use]
     fn border(mut self, width: u16, color: impl Into<ColorValue>) -> Self {
         self.style_mut().border = Some(Border::new(width, color.into()));
+        self
+    }
+
+    /// Sets a border restricted to specific [`BorderSides`].
+    #[must_use]
+    fn border_sides(
+        mut self,
+        width: u16,
+        color: impl Into<ColorValue>,
+        sides: BorderSides,
+    ) -> Self {
+        self.style_mut().border = Some(Border::with_sides(width, color.into(), sides));
+        self
+    }
+
+    /// Sets a bottom-only border.
+    #[must_use]
+    fn border_bottom(mut self, width: u16, color: impl Into<ColorValue>) -> Self {
+        self.style_mut().border = Some(Border::with_sides(width, color.into(), BorderSides::BOTTOM));
         self
     }
 
@@ -150,6 +169,98 @@ pub trait Styled: Sized {
     #[must_use]
     fn disabled(mut self, disabled: bool) -> Self {
         self.style_mut().disabled = Some(disabled);
+        self
+    }
+
+    /// Sets widget visibility (`Visible`, `Hidden`, or `Gone`).
+    #[must_use]
+    fn visibility(mut self, visibility: Visibility) -> Self {
+        self.style_mut().visibility = visibility;
+        self
+    }
+
+    /// Sets horizontal text alignment (inherited by child widgets).
+    #[must_use]
+    fn text_align(mut self, align: TextAlign) -> Self {
+        self.style_mut().text_align = Some(align);
+        self
+    }
+
+    /// Sets extra vertical spacing between wrapped text lines in pixels (inherited by child widgets).
+    #[must_use]
+    fn line_spacing(mut self, spacing: u8) -> Self {
+        self.style_mut().line_spacing = Some(spacing);
+        self
+    }
+
+    /// Overrides the parent Flex container's `cross_align` for this child.
+    #[must_use]
+    fn align_self(mut self, align: CrossAlign) -> Self {
+        self.style_mut().align_self = Some(align);
+        self
+    }
+}
+
+/// Scrolling configuration trait implemented only by scrollable containers (`Flex`, `ListView`, `CustomListView`).
+pub trait ScrollStyled: Sized {
+    /// Returns a mutable reference to the overflow policy.
+    fn overflow_mut(&mut self) -> &mut Overflow;
+
+    /// Returns the current overflow policy.
+    fn overflow_ref(&self) -> Overflow;
+
+    /// Sets the overflow clipping and scrolling policy.
+    #[must_use]
+    fn overflow(mut self, overflow: Overflow) -> Self {
+        *self.overflow_mut() = overflow;
+        self
+    }
+
+    /// Convenience toggle: enables or disables vertical scrolling.
+    #[must_use]
+    fn scrollable(mut self, enabled: bool) -> Self {
+        *self.overflow_mut() = if enabled {
+            Overflow::Auto(Axis::Vertical)
+        } else {
+            Overflow::Hidden
+        };
+        self
+    }
+}
+
+/// Flex container layout trait implemented only by layout containers (`Flex` / `Column` / `Row` / `Container`).
+pub trait ContainerStyled: ScrollStyled {
+    /// Returns a mutable reference to the container layout style.
+    fn layout_style_mut(&mut self) -> &mut LayoutStyle;
+
+    /// Returns an immutable reference to the container layout style.
+    fn layout_style_ref(&self) -> &LayoutStyle;
+
+    /// Replaces the entire container layout style.
+    #[must_use]
+    fn layout_style(mut self, layout: LayoutStyle) -> Self {
+        *self.layout_style_mut() = layout;
+        self
+    }
+
+    /// Sets spacing between child items.
+    #[must_use]
+    fn gap(mut self, gap: Px) -> Self {
+        self.layout_style_mut().gap = gap.0;
+        self
+    }
+
+    /// Sets main-axis alignment.
+    #[must_use]
+    fn main_align(mut self, align: MainAlign) -> Self {
+        self.layout_style_mut().main_align = align;
+        self
+    }
+
+    /// Sets cross-axis alignment.
+    #[must_use]
+    fn cross_align(mut self, align: CrossAlign) -> Self {
+        self.layout_style_mut().cross_align = align;
         self
     }
 }

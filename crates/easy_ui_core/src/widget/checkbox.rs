@@ -1,24 +1,23 @@
 //! `Checkbox` widget (anti-aliased rounded box + SDF checkmark + zero-copy label).
 
 use crate::geometry::{Point, Rect, Size};
-use crate::impl_styled;
 use crate::input::{EventResult, NavEvent, PointerEvent, UiEvent};
 use crate::layout::{EventCtx, LayoutCtx, RenderCtx};
 use crate::render::Renderer;
-use crate::style::Style;
+use crate::style::{Style, StyleRef, Styled};
 use crate::theme::ColorToken;
 use crate::widget::traits::Widget;
 
-/// Checkbox widget.
-pub struct Checkbox<'a, State, Msg> {
+/// Checkbox widget (supports `.static_style(&'static Style)`).
+pub struct Checkbox<'a, State, Msg, S: StyleRef = Style> {
     label: &'a str,
     checked_fn: fn(&State) -> bool,
     on_toggle: Option<fn(bool) -> Msg>,
     on_toggle_state: Option<fn(&mut State, bool)>,
-    style: Style,
+    style: S,
 }
 
-impl<'a, State, Msg> Checkbox<'a, State, Msg> {
+impl<'a, State, Msg> Checkbox<'a, State, Msg, Style> {
     /// Creates a checkbox widget.
     #[must_use]
     pub const fn new(label: &'a str, checked_fn: fn(&State) -> bool) -> Self {
@@ -28,6 +27,23 @@ impl<'a, State, Msg> Checkbox<'a, State, Msg> {
             on_toggle: None,
             on_toggle_state: None,
             style: Style::new(),
+        }
+    }
+}
+
+impl<'a, State, Msg, S: StyleRef> Checkbox<'a, State, Msg, S> {
+    /// Replaces the checkbox's style with a Flash-resident `&'static Style` pointer.
+    #[must_use]
+    pub fn static_style(
+        self,
+        style: &'static Style,
+    ) -> Checkbox<'a, State, Msg, &'static Style> {
+        Checkbox {
+            label: self.label,
+            checked_fn: self.checked_fn,
+            on_toggle: self.on_toggle,
+            on_toggle_state: self.on_toggle_state,
+            style,
         }
     }
 
@@ -46,30 +62,41 @@ impl<'a, State, Msg> Checkbox<'a, State, Msg> {
     }
 }
 
-impl_styled!(Checkbox<'a, State, Msg>, style);
+impl<State, Msg> Styled for Checkbox<'_, State, Msg, Style> {
+    #[inline]
+    fn style_mut(&mut self) -> &mut Style {
+        &mut self.style
+    }
 
-impl<State, Msg> Widget<State, Msg> for Checkbox<'_, State, Msg> {
-    fn widget_style(&self) -> &Style {
+    #[inline]
+    fn style_ref(&self) -> &Style {
         &self.style
+    }
+}
+
+impl<State, Msg, S: StyleRef> Widget<State, Msg> for Checkbox<'_, State, Msg, S> {
+    fn widget_style(&self) -> &Style {
+        self.style.as_style()
     }
 
     fn measure(&self, _state: &State, _available: Size, ctx: &LayoutCtx<'_>) -> Size {
+        let style = self.style.as_style();
         let box_sz = 18u32;
-        let inherited = ctx.inherited.inherit(&self.style);
+        let inherited = ctx.inherited.inherit(style);
         let ts = ctx.measure_text(self.label, inherited.font);
         Size::new(
             box_sz
                 .saturating_add(8)
                 .saturating_add(ts.width)
-                .saturating_add(self.style.padding.horizontal()),
+                .saturating_add(style.padding.horizontal()),
             box_sz
                 .max(ts.height)
-                .saturating_add(self.style.padding.vertical()),
+                .saturating_add(style.padding.vertical()),
         )
     }
 
     fn focus_count(&self, _state: &State) -> usize {
-        if self.style.disabled == Some(true) { 0 } else { 1 }
+        if self.style.as_style().disabled == Some(true) { 0 } else { 1 }
     }
 
     fn render<R: Renderer>(
@@ -78,12 +105,13 @@ impl<State, Msg> Widget<State, Msg> for Checkbox<'_, State, Msg> {
         rect: Rect,
         ctx: &mut RenderCtx<'_, '_, R>,
     ) -> Result<(), R::Error> {
-        let inherited = ctx.inherited.inherit(&self.style);
+        let style = self.style.as_style();
+        let inherited = ctx.inherited.inherit(style);
         if !inherited.disabled {
             let _ = ctx.next_focus_slot(rect);
         }
 
-        let content = rect.inset(self.style.padding);
+        let content = rect.inset(style.padding);
         let box_sz = 18u32;
         let by = content
             .top()
@@ -134,7 +162,7 @@ impl<State, Msg> Widget<State, Msg> for Checkbox<'_, State, Msg> {
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
     ) -> EventResult<Msg> {
-        let inherited = ctx.inherited.inherit(&self.style);
+        let inherited = ctx.inherited.inherit(self.style.as_style());
         if inherited.disabled {
             return EventResult::Ignored;
         }

@@ -1,9 +1,11 @@
-//! Styling system: box-model styles, style inheritance, the `Styled` trait, and the `impl_styled!` macro.
+//! Styling system (two-layer `Style` + `LayoutStyle`, `const fn` presets, `Styled` / `ContainerStyled` / `ScrollStyled`, `StyleRef`, and context inheritance).
 
 mod styled;
 mod types;
 
-pub use styled::Styled;
+pub use styled::{ContainerStyled, ScrollStyled, Styled};
 pub use types::{
-    Axis, Border, CrossAlign, FontId, InheritedStyle, MainAlign, Overflow, Position, Style,
+    Anchor, Axis, Background, Border, BorderSides, CrossAlign, FontId, GradientDir,
+    InheritedStyle, LayoutStyle, MainAlign, Overflow, Position, StateStyles, Style, StyleRef,
+    TextAlign, Visibility, VisualOverride,
 };

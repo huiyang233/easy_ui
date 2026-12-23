@@ -9,6 +9,8 @@ pub enum ColorToken {
     Background,
     /// Card / container surface color.
     Surface,
+    /// Secondary / recessed surface color (input tracks, nested cards, table headers).
+    SurfaceAlt,
     /// Primary accent color (primary buttons, selected items).
     Primary,
     /// Foreground text color on `Primary`.
@@ -21,6 +23,12 @@ pub enum ColorToken {
     Border,
     /// Focus highlight ring color.
     FocusRing,
+    /// Positive / online / healthy status color.
+    Success,
+    /// Caution / warning / high-temp status color.
+    Warning,
+    /// Error / fault / danger status color.
+    Danger,
 }
 
 /// Style color value: supports semantic theme tokens, fixed colors, or translucent state-layer overlays over a base color.
@@ -95,6 +103,8 @@ pub struct Theme {
     pub background: Color,
     /// Container surface color.
     pub surface: Color,
+    /// Secondary / recessed surface color.
+    pub surface_alt: Color,
     /// Primary accent color.
     pub primary: Color,
     /// Foreground text on primary accent.
@@ -107,6 +117,12 @@ pub struct Theme {
     pub border: Color,
     /// Focus highlight ring color.
     pub focus_ring: Color,
+    /// Success / healthy status color.
+    pub success: Color,
+    /// Warning / caution status color.
+    pub warning: Color,
+    /// Danger / error status color.
+    pub danger: Color,
 }
 
 impl Theme {
@@ -116,12 +132,16 @@ impl Theme {
         match token {
             ColorToken::Background => self.background,
             ColorToken::Surface => self.surface,
+            ColorToken::SurfaceAlt => self.surface_alt,
             ColorToken::Primary => self.primary,
             ColorToken::OnPrimary => self.on_primary,
             ColorToken::Text => self.text,
             ColorToken::TextMuted => self.text_muted,
             ColorToken::Border => self.border,
             ColorToken::FocusRing => self.focus_ring,
+            ColorToken::Success => self.success,
+            ColorToken::Warning => self.warning,
+            ColorToken::Danger => self.danger,
         }
     }
 
@@ -131,12 +151,16 @@ impl Theme {
         Self {
             background: Color::rgb(244, 246, 250),
             surface: Color::rgb(255, 255, 255),
+            surface_alt: Color::rgb(235, 239, 246),
             primary: Color::rgb(37, 99, 235),
             on_primary: Color::WHITE,
             text: Color::rgb(24, 32, 46),
             text_muted: Color::rgb(107, 114, 128),
             border: Color::rgb(209, 217, 226),
             focus_ring: Color::rgb(249, 115, 22),
+            success: Color::rgb(22, 163, 74),
+            warning: Color::rgb(217, 119, 6),
+            danger: Color::rgb(220, 38, 38),
         }
     }
 
@@ -146,12 +170,16 @@ impl Theme {
         Self {
             background: Color::rgb(17, 24, 39),
             surface: Color::rgb(31, 41, 55),
+            surface_alt: Color::rgb(42, 54, 72),
             primary: Color::rgb(59, 130, 246),
             on_primary: Color::WHITE,
             text: Color::rgb(243, 244, 246),
             text_muted: Color::rgb(156, 163, 175),
             border: Color::rgb(55, 65, 81),
             focus_ring: Color::rgb(56, 189, 248),
+            success: Color::rgb(34, 197, 94),
+            warning: Color::rgb(245, 158, 11),
+            danger: Color::rgb(239, 68, 68),
         }
     }
 
@@ -161,12 +189,16 @@ impl Theme {
         Self {
             background: Color::BLACK,
             surface: Color::BLACK,
+            surface_alt: Color::BLACK,
             primary: Color::WHITE,
             on_primary: Color::BLACK,
             text: Color::WHITE,
             text_muted: Color::WHITE,
             border: Color::WHITE,
             focus_ring: Color::WHITE,
+            success: Color::WHITE,
+            warning: Color::WHITE,
+            danger: Color::WHITE,
         }
     }
 }

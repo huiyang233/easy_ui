@@ -2,16 +2,15 @@
 
 use crate::anim::{Animated, Easing};
 use crate::geometry::{Point, Rect, Size};
-use crate::impl_styled;
 use crate::layout::{LayoutCtx, RenderCtx};
 use crate::render::Renderer;
-use crate::style::{FontId, Style};
+use crate::style::{FontId, Style, StyleRef, Styled};
 use crate::theme::{ColorToken, ColorValue};
 use crate::widget::progress_bar::format_percent;
 use crate::widget::traits::Widget;
 
-/// Embedded circular gauge widget (sweeps clockwise from 12 o'clock with integer-only 256-level antialiasing).
-pub struct RingGauge<'a, State> {
+/// Embedded circular gauge widget (sweeps clockwise from 12 o'clock with integer-only 256-level antialiasing and `.static_style(&'static Style)`).
+pub struct RingGauge<'a, State, S: StyleRef = Style> {
     value_fn: fn(&State) -> u32,
     max: u32,
     thickness: u16,
@@ -21,10 +20,10 @@ pub struct RingGauge<'a, State> {
     track_color: Option<ColorValue>,
     anim_permille: Animated<u32>,
     initialized: bool,
-    style: Style,
+    style: S,
 }
 
-impl<'a, State> RingGauge<'a, State> {
+impl<'a, State> RingGauge<'a, State, Style> {
     /// Create a ring gauge widget (`value_fn` returns a current value within `0..=max`).
     #[must_use]
     pub const fn new(value_fn: fn(&State) -> u32, max: u32) -> Self {
@@ -39,6 +38,28 @@ impl<'a, State> RingGauge<'a, State> {
             anim_permille: Animated::new(0, 220, Easing::EaseOutCubic),
             initialized: false,
             style: Style::new(),
+        }
+    }
+}
+
+impl<'a, State, S: StyleRef> RingGauge<'a, State, S> {
+    /// Replaces the ring gauge's style with a Flash-resident `&'static Style` pointer.
+    #[must_use]
+    pub fn static_style(
+        self,
+        style: &'static Style,
+    ) -> RingGauge<'a, State, &'static Style> {
+        RingGauge {
+            value_fn: self.value_fn,
+            max: self.max,
+            thickness: self.thickness,
+            label: self.label,
+            show_percent: self.show_percent,
+            ring_color: self.ring_color,
+            track_color: self.track_color,
+            anim_permille: self.anim_permille,
+            initialized: self.initialized,
+            style,
         }
     }
 
@@ -78,21 +99,32 @@ impl<'a, State> RingGauge<'a, State> {
     }
 }
 
-impl_styled!(RingGauge<'a, State>, style);
+impl<State> Styled for RingGauge<'_, State, Style> {
+    #[inline]
+    fn style_mut(&mut self) -> &mut Style {
+        &mut self.style
+    }
 
-impl<State, Msg> Widget<State, Msg> for RingGauge<'_, State> {
-    fn widget_style(&self) -> &Style {
+    #[inline]
+    fn style_ref(&self) -> &Style {
         &self.style
+    }
+}
+
+impl<State, Msg, S: StyleRef> Widget<State, Msg> for RingGauge<'_, State, S> {
+    fn widget_style(&self) -> &Style {
+        self.style.as_style()
     }
 
     fn measure(&self, _state: &State, available: Size, _ctx: &LayoutCtx<'_>) -> Size {
+        let style = self.style.as_style();
         let default_d = 84u32;
         Size::new(
-            self.style
+            style
                 .width
                 .resolve(available.width)
                 .unwrap_or(default_d.min(available.width)),
-            self.style
+            style
                 .height
                 .resolve(available.height)
                 .unwrap_or(default_d.min(available.height)),
@@ -114,7 +146,7 @@ impl<State, Msg> Widget<State, Msg> for RingGauge<'_, State> {
             self.anim_permille.animate_to(target);
         }
 
-        let content = rect.inset(self.style.padding);
+        let content = rect.inset(self.style.as_style().padding);
         let diameter = content.size.width.min(content.size.height);
         if diameter < 8 {
             return Ok(());

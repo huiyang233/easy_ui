@@ -3,26 +3,25 @@
 use crate::anim::{Animatable, Animated, Easing};
 use crate::color::Color;
 use crate::geometry::{Point, Rect, Size};
-use crate::impl_styled;
 use crate::input::{EventResult, NavEvent, PointerEvent, UiEvent};
 use crate::layout::{EventCtx, LayoutCtx, RenderCtx};
 use crate::render::Renderer;
-use crate::style::Style;
+use crate::style::{Style, StyleRef, Styled};
 use crate::theme::ColorToken;
 use crate::widget::traits::Widget;
 
-/// Toggle switch widget with smooth transition animation.
-pub struct Switch<'a, State, Msg> {
+/// Toggle switch widget with smooth transition animation (supports `.static_style(&'static Style)`).
+pub struct Switch<'a, State, Msg, S: StyleRef = Style> {
     label: Option<&'a str>,
     checked_fn: fn(&State) -> bool,
     on_toggle: Option<fn(bool) -> Msg>,
     on_toggle_state: Option<fn(&mut State, bool)>,
     knob_pos: Animated<u32>,
     initialized: bool,
-    style: Style,
+    style: S,
 }
 
-impl<'a, State, Msg> Switch<'a, State, Msg> {
+impl<'a, State, Msg> Switch<'a, State, Msg, Style> {
     /// Create a toggle switch widget.
     #[must_use]
     pub const fn new(checked_fn: fn(&State) -> bool) -> Self {
@@ -34,6 +33,22 @@ impl<'a, State, Msg> Switch<'a, State, Msg> {
             knob_pos: Animated::new(0, 150, Easing::EaseOutCubic),
             initialized: false,
             style: Style::new(),
+        }
+    }
+}
+
+impl<'a, State, Msg, S: StyleRef> Switch<'a, State, Msg, S> {
+    /// Replaces the switch's style with a Flash-resident `&'static Style` pointer.
+    #[must_use]
+    pub fn static_style(self, style: &'static Style) -> Switch<'a, State, Msg, &'static Style> {
+        Switch {
+            label: self.label,
+            checked_fn: self.checked_fn,
+            on_toggle: self.on_toggle,
+            on_toggle_state: self.on_toggle_state,
+            knob_pos: self.knob_pos,
+            initialized: self.initialized,
+            style,
         }
     }
 
@@ -59,17 +74,28 @@ impl<'a, State, Msg> Switch<'a, State, Msg> {
     }
 }
 
-impl_styled!(Switch<'a, State, Msg>, style);
+impl<State, Msg> Styled for Switch<'_, State, Msg, Style> {
+    #[inline]
+    fn style_mut(&mut self) -> &mut Style {
+        &mut self.style
+    }
 
-impl<State, Msg> Widget<State, Msg> for Switch<'_, State, Msg> {
-    fn widget_style(&self) -> &Style {
+    #[inline]
+    fn style_ref(&self) -> &Style {
         &self.style
+    }
+}
+
+impl<State, Msg, S: StyleRef> Widget<State, Msg> for Switch<'_, State, Msg, S> {
+    fn widget_style(&self) -> &Style {
+        self.style.as_style()
     }
 
     fn measure(&self, _state: &State, _available: Size, ctx: &LayoutCtx<'_>) -> Size {
+        let style = self.style.as_style();
         let track_w = 42u32;
         let track_h = 22u32;
-        let inherited = ctx.inherited.inherit(&self.style);
+        let inherited = ctx.inherited.inherit(style);
         let (w, h) = if let Some(text) = self.label {
             let ts = ctx.measure_text(text, inherited.font);
             (track_w.saturating_add(8).saturating_add(ts.width), track_h.max(ts.height))
@@ -77,13 +103,13 @@ impl<State, Msg> Widget<State, Msg> for Switch<'_, State, Msg> {
             (track_w, track_h)
         };
         Size::new(
-            w.saturating_add(self.style.padding.horizontal()),
-            h.saturating_add(self.style.padding.vertical()),
+            w.saturating_add(style.padding.horizontal()),
+            h.saturating_add(style.padding.vertical()),
         )
     }
 
     fn focus_count(&self, _state: &State) -> usize {
-        if self.style.disabled == Some(true) { 0 } else { 1 }
+        if self.style.as_style().disabled == Some(true) { 0 } else { 1 }
     }
 
     fn render<R: Renderer>(
@@ -92,7 +118,8 @@ impl<State, Msg> Widget<State, Msg> for Switch<'_, State, Msg> {
         rect: Rect,
         ctx: &mut RenderCtx<'_, '_, R>,
     ) -> Result<(), R::Error> {
-        let inherited = ctx.inherited.inherit(&self.style);
+        let style = self.style.as_style();
+        let inherited = ctx.inherited.inherit(style);
         if !inherited.disabled {
             let _ = ctx.next_focus_slot(rect);
         }
@@ -106,7 +133,7 @@ impl<State, Msg> Widget<State, Msg> for Switch<'_, State, Msg> {
             self.knob_pos.animate_to(target);
         }
 
-        let content = rect.inset(self.style.padding);
+        let content = rect.inset(style.padding);
         let track_w = 42u32;
         let track_h = 22u32;
         let track_y = content
@@ -160,7 +187,7 @@ impl<State, Msg> Widget<State, Msg> for Switch<'_, State, Msg> {
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
     ) -> EventResult<Msg> {
-        let inherited = ctx.inherited.inherit(&self.style);
+        let inherited = ctx.inherited.inherit(self.style.as_style());
         if inherited.disabled {
             return EventResult::Ignored;
         }

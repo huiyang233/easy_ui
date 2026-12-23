@@ -4,11 +4,10 @@ use core::marker::PhantomData;
 
 use crate::color::Color;
 use crate::geometry::{Point, Rect, Size};
-use crate::impl_styled;
 use crate::input::{EventResult, PointerEvent, UiEvent};
 use crate::layout::{EventCtx, LayoutCtx, RenderCtx};
 use crate::render::{FontProvider, Renderer, draw_text_with, measure_text_with, render_box};
-use crate::style::{FontId, Style};
+use crate::style::{FontId, Style, StyleRef, Styled};
 use crate::theme::{ColorToken, ColorValue, Theme};
 use crate::widget::traits::Widget;
 
@@ -175,15 +174,15 @@ pub trait CanvasPaint<State> {
     ) -> Result<(), R::Error>;
 }
 
-/// Interactive canvas widget supporting custom drawing and local-coordinate pointer callbacks.
-pub struct Canvas<State, Msg, P> {
+/// Interactive canvas widget supporting custom drawing, local-coordinate pointer callbacks, and `.static_style(&'static Style)`.
+pub struct Canvas<State, Msg, P, S: StyleRef = Style> {
     painter: P,
     on_pointer: Option<fn(PointerEvent) -> Option<Msg>>,
-    style: Style,
+    style: S,
     _marker: PhantomData<fn(&State) -> Msg>,
 }
 
-impl<State, Msg, P> Canvas<State, Msg, P> {
+impl<State, Msg, P> Canvas<State, Msg, P, Style> {
     /// Creates a canvas widget with default card border and corner radius.
     #[must_use]
     pub const fn new(painter: P) -> Self {
@@ -197,6 +196,19 @@ impl<State, Msg, P> Canvas<State, Msg, P> {
             _marker: PhantomData,
         }
     }
+}
+
+impl<State, Msg, P, S: StyleRef> Canvas<State, Msg, P, S> {
+    /// Replaces the canvas's style with a Flash-resident `&'static Style` pointer.
+    #[must_use]
+    pub fn static_style(self, style: &'static Style) -> Canvas<State, Msg, P, &'static Style> {
+        Canvas {
+            painter: self.painter,
+            on_pointer: self.on_pointer,
+            style,
+            _marker: PhantomData,
+        }
+    }
 
     /// Binds a pointer callback with `PointerEvent` coordinates automatically translated to local `(0, 0)`.
     #[must_use]
@@ -206,20 +218,31 @@ impl<State, Msg, P> Canvas<State, Msg, P> {
     }
 }
 
-impl_styled!(Canvas<State, Msg, P>, style);
+impl<State, Msg, P> Styled for Canvas<State, Msg, P, Style> {
+    #[inline]
+    fn style_mut(&mut self) -> &mut Style {
+        &mut self.style
+    }
 
-impl<State, Msg, P> Widget<State, Msg> for Canvas<State, Msg, P>
+    #[inline]
+    fn style_ref(&self) -> &Style {
+        &self.style
+    }
+}
+
+impl<State, Msg, P, S: StyleRef> Widget<State, Msg> for Canvas<State, Msg, P, S>
 where
     P: CanvasPaint<State>,
 {
     fn widget_style(&self) -> &Style {
-        &self.style
+        self.style.as_style()
     }
 
     fn measure(&self, _state: &State, available: Size, _ctx: &LayoutCtx<'_>) -> Size {
+        let style = self.style.as_style();
         Size::new(
-            self.style.width.resolve(available.width).unwrap_or(available.width),
-            self.style.height.resolve(available.height).unwrap_or(120),
+            style.width.resolve(available.width).unwrap_or(available.width),
+            style.height.resolve(available.height).unwrap_or(120),
         )
     }
 
@@ -229,7 +252,7 @@ where
         rect: Rect,
         ctx: &mut RenderCtx<'_, '_, R>,
     ) -> Result<(), R::Error> {
-        let content = render_box(ctx.renderer, rect, &self.style, ctx.theme)?;
+        let content = render_box(ctx.renderer, rect, self.style.as_style(), ctx.theme)?;
         let pushed = ctx.renderer.push_clip(content);
 
         let mut painter =
@@ -255,7 +278,7 @@ where
         let UiEvent::Pointer(pe) = event else {
             return EventResult::Ignored;
         };
-        let content = rect.inset(self.style.padding);
+        let content = rect.inset(self.style.as_style().padding);
         let to_local = |p: Point| {
             Point::new(
                 p.x.saturating_sub(content.left()),

@@ -2,15 +2,14 @@
 
 use crate::anim::{Animated, Easing};
 use crate::geometry::{Point, Rect, Size};
-use crate::impl_styled;
 use crate::layout::{LayoutCtx, RenderCtx};
 use crate::render::Renderer;
-use crate::style::{FontId, Style};
+use crate::style::{FontId, Style, StyleRef, Styled};
 use crate::theme::{ColorToken, ColorValue};
 use crate::widget::traits::Widget;
 
-/// Horizontal progress bar widget (data-driven, with built-in smooth interpolation animation).
-pub struct ProgressBar<State> {
+/// Horizontal progress bar widget (data-driven, with smooth interpolation animation and `.static_style(&'static Style)`).
+pub struct ProgressBar<State, S: StyleRef = Style> {
     value_fn: fn(&State) -> u32,
     max: u32,
     show_percent: bool,
@@ -18,10 +17,10 @@ pub struct ProgressBar<State> {
     track_color: Option<ColorValue>,
     anim_permille: Animated<u32>,
     initialized: bool,
-    style: Style,
+    style: S,
 }
 
-impl<State> ProgressBar<State> {
+impl<State> ProgressBar<State, Style> {
     /// Create a progress bar widget (`value_fn` returns a current value within `0..=max`).
     #[must_use]
     pub const fn new(value_fn: fn(&State) -> u32, max: u32) -> Self {
@@ -34,6 +33,23 @@ impl<State> ProgressBar<State> {
             anim_permille: Animated::new(0, 200, Easing::EaseOutCubic),
             initialized: false,
             style: Style::new(),
+        }
+    }
+}
+
+impl<State, S: StyleRef> ProgressBar<State, S> {
+    /// Replaces the progress bar's style with a Flash-resident `&'static Style` pointer.
+    #[must_use]
+    pub fn static_style(self, style: &'static Style) -> ProgressBar<State, &'static Style> {
+        ProgressBar {
+            value_fn: self.value_fn,
+            max: self.max,
+            show_percent: self.show_percent,
+            bar_color: self.bar_color,
+            track_color: self.track_color,
+            anim_permille: self.anim_permille,
+            initialized: self.initialized,
+            style,
         }
     }
 
@@ -59,26 +75,37 @@ impl<State> ProgressBar<State> {
     }
 }
 
-impl_styled!(ProgressBar<State>, style);
+impl<State> Styled for ProgressBar<State, Style> {
+    #[inline]
+    fn style_mut(&mut self) -> &mut Style {
+        &mut self.style
+    }
 
-impl<State, Msg> Widget<State, Msg> for ProgressBar<State> {
-    fn widget_style(&self) -> &Style {
+    #[inline]
+    fn style_ref(&self) -> &Style {
         &self.style
+    }
+}
+
+impl<State, Msg, S: StyleRef> Widget<State, Msg> for ProgressBar<State, S> {
+    fn widget_style(&self) -> &Style {
+        self.style.as_style()
     }
 
     fn measure(&self, _state: &State, available: Size, ctx: &LayoutCtx<'_>) -> Size {
+        let style = self.style.as_style();
         let default_h = if self.show_percent {
             u32::from(ctx.fonts.line_height(FontId::SMALL)).max(14)
         } else {
             10
         }
-        .saturating_add(self.style.padding.vertical());
+        .saturating_add(style.padding.vertical());
         Size::new(
-            self.style
+            style
                 .width
                 .resolve(available.width)
                 .unwrap_or(available.width),
-            self.style.height.resolve(available.height).unwrap_or(default_h),
+            style.height.resolve(available.height).unwrap_or(default_h),
         )
     }
 
@@ -88,6 +115,7 @@ impl<State, Msg> Widget<State, Msg> for ProgressBar<State> {
         rect: Rect,
         ctx: &mut RenderCtx<'_, '_, R>,
     ) -> Result<(), R::Error> {
+        let style = self.style.as_style();
         let val = (self.value_fn)(state).min(self.max);
         let target = ((u64::from(val) * 1000) / u64::from(self.max.max(1))) as u32;
         if !self.initialized {
@@ -97,7 +125,7 @@ impl<State, Msg> Widget<State, Msg> for ProgressBar<State> {
             self.anim_permille.animate_to(target);
         }
 
-        let content = rect.inset(self.style.padding);
+        let content = rect.inset(style.padding);
         let label_reserve = if self.show_percent { 38u32 } else { 0u32 };
         let bar_w = content.size.width.saturating_sub(label_reserve);
         let bar_h = if self.show_percent {
@@ -109,8 +137,8 @@ impl<State, Msg> Widget<State, Msg> for ProgressBar<State> {
             .top()
             .saturating_add((content.size.height.saturating_sub(bar_h) / 2) as i32);
         let track_rect = Rect::new(content.left(), bar_y, bar_w, bar_h);
-        let radius = if self.style.radius > 0 {
-            self.style.radius
+        let radius = if style.radius > 0 {
+            style.radius
         } else {
             (bar_h / 2) as u16
         };

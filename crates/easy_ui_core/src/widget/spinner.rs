@@ -2,26 +2,25 @@
 
 use crate::color::Color;
 use crate::geometry::{Point, Rect, Size};
-use crate::impl_styled;
 use crate::input::{EventResult, UiEvent};
 use crate::layout::{EventCtx, LayoutCtx, RenderCtx};
 use crate::render::{Renderer, render_box};
-use crate::style::Style;
+use crate::style::{Style, StyleRef, Styled};
 use crate::theme::ColorToken;
 use crate::widget::traits::Widget;
 
-/// Smooth rotating arc loading indicator (`Spinner`).
-pub struct Spinner {
+/// Smooth rotating arc loading indicator (`Spinner`, supports `.static_style(&'static Style)`).
+pub struct Spinner<S: StyleRef = Style> {
     thickness: u16,
     arc_deg: u16,
     speed_deg_per_sec: u16,
     angle_mdeg: u32,
     color: Option<Color>,
     track_color: Option<Color>,
-    style: Style,
+    style: S,
 }
 
-impl Spinner {
+impl Spinner<Style> {
     /// Creates a new animated loading spinner (default 28x28px, 3px stroke, 110° arc, 360°/s).
     #[must_use]
     pub const fn new() -> Self {
@@ -33,6 +32,22 @@ impl Spinner {
             color: None,
             track_color: None,
             style: Style::new(),
+        }
+    }
+}
+
+impl<S: StyleRef> Spinner<S> {
+    /// Replaces the spinner's style with a Flash-resident `&'static Style` pointer.
+    #[must_use]
+    pub fn static_style(self, style: &'static Style) -> Spinner<&'static Style> {
+        Spinner {
+            thickness: self.thickness,
+            arc_deg: self.arc_deg,
+            speed_deg_per_sec: self.speed_deg_per_sec,
+            angle_mdeg: self.angle_mdeg,
+            color: self.color,
+            track_color: self.track_color,
+            style,
         }
     }
 
@@ -72,13 +87,23 @@ impl Spinner {
     }
 }
 
-impl Default for Spinner {
+impl Default for Spinner<Style> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl_styled!(Spinner, style);
+impl Styled for Spinner<Style> {
+    #[inline]
+    fn style_mut(&mut self) -> &mut Style {
+        &mut self.style
+    }
+
+    #[inline]
+    fn style_ref(&self) -> &Style {
+        &self.style
+    }
+}
 
 /// Fast integer `atan2` approximation returning clockwise angle in `[0, 360)` starting from 12 o'clock.
 #[inline]
@@ -102,15 +127,16 @@ fn clockwise_deg_from_top(dx: i32, dy: i32) -> u16 {
     (deg_from_east + 90) % 360
 }
 
-impl<State, Msg> Widget<State, Msg> for Spinner {
+impl<State, Msg, S: StyleRef> Widget<State, Msg> for Spinner<S> {
     fn widget_style(&self) -> &Style {
-        &self.style
+        self.style.as_style()
     }
 
     fn measure(&self, _state: &State, available: Size, _ctx: &LayoutCtx<'_>) -> Size {
+        let style = self.style.as_style();
         Size::new(
-            self.style.width.resolve(available.width).unwrap_or(28),
-            self.style.height.resolve(available.height).unwrap_or(28),
+            style.width.resolve(available.width).unwrap_or(28),
+            style.height.resolve(available.height).unwrap_or(28),
         )
     }
 
@@ -120,7 +146,7 @@ impl<State, Msg> Widget<State, Msg> for Spinner {
         rect: Rect,
         ctx: &mut RenderCtx<'_, '_, R>,
     ) -> Result<(), R::Error> {
-        let content = render_box(ctx.renderer, rect, &self.style, ctx.theme)?;
+        let content = render_box(ctx.renderer, rect, self.style.as_style(), ctx.theme)?;
         let side = content.size.width.min(content.size.height);
         if side < 6 {
             return Ok(());

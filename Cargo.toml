@@ -11,6 +11,7 @@ members = [
     "crates/easy_ui_image",
     "crates/easy_ui_ttf",
     "tools/easy_ui_fontgen",
+    "tools/easy_ui_bench",
     "examples/simulator",
     "examples/showcase",
     "examples/multipage",

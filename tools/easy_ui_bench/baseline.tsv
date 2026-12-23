@@ -1,0 +1,30 @@
+# Easy UI benchmark baseline (tab-separated)
+# kind	name	value
+time_ns	prim_rgb565_fill_rect_240x240	1532
+time_ns	prim_rgb565_rounded_rect_20x	21570
+time_ns	prim_rgb565_circle_line_12x	75077
+time_ns	prim_rgb565_text_8x8_40lines	31304
+time_ns	prim_rgb565_gradient_rect_20x	38341
+time_ns	prim_rgb32_rounded_rect_20x	20933
+time_ns	layout_dashboard_240x240	200
+time_ns	listview_1000_items_render	22890
+time_ns	text_wrap_layout_and_render	4068
+time_ns	frame_240x240_rgb565_full	84558
+time_ns	frame_240x240_rgb565_dirty_1rect	5476
+time_ns	frame_240x240_rgb565_strip_8x30	92269
+time_ns	frame_480x320_rgb565_full	92454
+time_ns	input_focus_nav_and_10ticks	158
+time_ns	input_touch_click_dispatch	2751
+ram_bytes	ram_style	62
+ram_bytes	ram_inherited_style	12
+ram_bytes	ram_theme	48
+ram_bytes	ram_label	104
+ram_bytes	ram_label_static_style	56
+ram_bytes	ram_button	120
+ram_bytes	ram_button_static_style	64
+ram_bytes	ram_slider	104
+ram_bytes	ram_switch	128
+ram_bytes	ram_progress_bar	112
+ram_bytes	ram_ring_gauge	136
+ram_bytes	ram_dashboard_app	3368
+ram_bytes	ram_dashboard_app_static_styles	2240

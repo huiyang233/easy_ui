@@ -1908,3 +1908,350 @@ fn test_render_band_preserves_focus_cursor_across_culled_upper_widgets() {
         *slots
     );
 }
+
+
+#[test]
+fn test_style_size_budget_and_flash_static_style_ref() {
+    use core::mem::size_of;
+
+    // Hard RAM footprint redlines for embedded targets
+    assert!(
+        size_of::<Style>() <= 64,
+        "Style grew beyond 64 bytes: {}",
+        size_of::<Style>()
+    );
+    assert!(
+        size_of::<LayoutStyle>() <= 8,
+        "LayoutStyle grew beyond 8 bytes: {}",
+        size_of::<LayoutStyle>()
+    );
+    assert!(
+        size_of::<InheritedStyle>() <= 16,
+        "InheritedStyle grew beyond 16 bytes: {}",
+        size_of::<InheritedStyle>()
+    );
+
+    // Flash-resident &'static Style must be significantly smaller than inline Style
+    assert!(size_of::<Label<'static, &'static Style>>() < size_of::<Label<'static>>());
+    assert!(
+        size_of::<Button<'static, (), (), &'static Style>>() < size_of::<Button<'static, (), ()>>()
+    );
+
+    const STATIC_LABEL_STYLE: Style = Style::new()
+        .bg_token(ColorToken::SurfaceAlt)
+        .text_color(ColorValue::Token(ColorToken::Success))
+        .padding(Edges::all(4));
+    const STATIC_BTN_STYLE: Style = Style::new()
+        .bg_token(ColorToken::Primary)
+        .text_color(ColorValue::Token(ColorToken::OnPrimary))
+        .radius(6)
+        .padding(Edges::xy(10, 6));
+    const BTN_STATES: StateStyles = StateStyles::new()
+        .focused(VisualOverride::new().bg(ColorValue::Token(ColorToken::Warning)))
+        .pressed(VisualOverride::new().bg(ColorValue::Token(ColorToken::Danger)))
+        .disabled(VisualOverride::new().bg(ColorValue::Token(ColorToken::SurfaceAlt)));
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Msg {
+        Clicked,
+    }
+
+    let ui = Column::new()
+        .gap(4.px())
+        .children((
+            Label::new_static("StaticLabel", &STATIC_LABEL_STYLE),
+            Button::new_static("StaticBtn", &STATIC_BTN_STYLE)
+                .state_styles(&BTN_STATES)
+                .on_click(Msg::Clicked),
+        ));
+
+    let mut state = ();
+    let mut app = App::new(ui, Theme::dark());
+    let mut renderer = MockRenderer::new(160, 80);
+    assert!(app.render(&state, &mut renderer).is_ok());
+    assert_eq!(
+        app.handle_event(&mut state, UiEvent::Nav(NavEvent::Confirm)),
+        Some(Msg::Clicked)
+    );
+}
+
+#[test]
+fn test_semantic_tokens_style_merge_gradient_and_border_sides() {
+    let light = Theme::light();
+    let dark = Theme::dark();
+    let mono = Theme::mono();
+
+    // Verify new semantic tokens resolve distinctly on color themes and cleanly on mono
+    assert_ne!(light.color(ColorToken::Success), light.color(ColorToken::Danger));
+    assert_ne!(dark.color(ColorToken::Warning), dark.color(ColorToken::SurfaceAlt));
+    assert_eq!(mono.color(ColorToken::Success), Color::WHITE);
+
+    // Style::merge composes const presets without clobbering unset fields
+    const BASE: Style = Style::new()
+        .bg_token(ColorToken::Surface)
+        .radius(8)
+        .padding(Edges::all(6));
+    const OVERRIDE: Style = Style::new()
+        .border_bottom(2, ColorValue::Token(ColorToken::Danger))
+        .text_align(TextAlign::End);
+    const MERGED: Style = BASE.merge(OVERRIDE);
+
+    assert_eq!(MERGED.bg, Some(Background::Solid(ColorValue::Token(ColorToken::Surface))));
+    assert_eq!(MERGED.radius, 8);
+    assert_eq!(MERGED.padding, Edges::all(6));
+    assert_eq!(
+        MERGED.border,
+        Some(Border::with_sides(2, ColorValue::Token(ColorToken::Danger), BorderSides::BOTTOM))
+    );
+    assert_eq!(MERGED.text_align, Some(TextAlign::End));
+
+    // Render vertical gradient rounded rect and single-side bottom border
+    let ui = Column::new()
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .gap(4.px())
+        .children((
+            Container::empty()
+                .size(80.px(), 30.px())
+                .radius(6)
+                .bg_gradient(
+                    Color::rgb(0, 0, 0),
+                    Color::rgb(255, 255, 255),
+                    GradientDir::Vertical,
+                ),
+            Container::empty()
+                .size(80.px(), 20.px())
+                .border_bottom(2, ColorToken::Danger),
+        ));
+    struct PixelCanvas {
+        w: u32,
+        h: u32,
+        pixels: Vec<Color>,
+    }
+    impl PixelCanvas {
+        fn new(w: u32, h: u32) -> Self {
+            Self {
+                w,
+                h,
+                pixels: vec![Color::BLACK; (w as usize).saturating_mul(h as usize)],
+            }
+        }
+        fn pixel_at(&self, x: u32, y: u32) -> Color {
+            self.pixels
+                .get((y as usize).saturating_mul(self.w as usize).saturating_add(x as usize))
+                .copied()
+                .unwrap_or(Color::BLACK)
+        }
+    }
+    impl Renderer for PixelCanvas {
+        type Error = Infallible;
+        fn viewport(&self) -> Size {
+            Size::new(self.w, self.h)
+        }
+        fn draw_pixel(&mut self, pos: Point, color: Color) -> Result<(), Self::Error> {
+            if pos.x >= 0 && pos.y >= 0 && (pos.x as u32) < self.w && (pos.y as u32) < self.h {
+                let idx = (pos.y as usize)
+                    .saturating_mul(self.w as usize)
+                    .saturating_add(pos.x as usize);
+                if let Some(p) = self.pixels.get_mut(idx) {
+                    *p = color;
+                }
+            }
+            Ok(())
+        }
+        fn fill_rect(&mut self, rect: Rect, color: Color) -> Result<(), Self::Error> {
+            let vis = rect.intersect(Rect::new(0, 0, self.w, self.h));
+            for y in vis.top()..vis.bottom() {
+                for x in vis.left()..vis.right() {
+                    let _ = self.draw_pixel(Point::new(x, y), color);
+                }
+            }
+            Ok(())
+        }
+    }
+
+    let mut app = App::new(ui, Theme::dark());
+    let mut renderer = PixelCanvas::new(100, 80);
+    assert!(app.render::<(), (), _>(&(), &mut renderer).is_ok());
+
+    // Gradient top pixel should be darker than gradient bottom pixel
+    let top_px = renderer.pixel_at(40, 2);
+    let bot_px = renderer.pixel_at(40, 27);
+    assert!(bot_px.r > top_px.r);
+
+    // Bottom border should draw at y=52..54 (30 + 4 + 18..20) and NOT at top edge y=34
+    let danger = Theme::dark().color(ColorToken::Danger);
+    assert_eq!(renderer.pixel_at(40, 52), danger);
+    assert_ne!(renderer.pixel_at(40, 34), danger);
+}
+
+#[test]
+fn test_visibility_anchor_text_align_and_flex_extensions() {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Msg {
+        A,
+        B,
+        C,
+    }
+
+    // 1. Visibility::Hidden keeps layout slot, Visibility::Gone collapses layout slot; both skip focus
+    let ui_vis = Column::new().children((
+        Button::new("VisibleA").height(20.px()).on_click(Msg::A),
+        Button::new("HiddenB")
+            .height(20.px())
+            .visibility(Visibility::Hidden)
+            .on_click(Msg::B),
+        Button::new("GoneC")
+            .height(20.px())
+            .visibility(Visibility::Gone)
+            .on_click(Msg::C),
+    ));
+    let theme = Theme::dark();
+    let fonts = BuiltinFont;
+    let lctx = LayoutCtx {
+        theme: &theme,
+        inherited: InheritedStyle::root(),
+        fonts: &fonts,
+    };
+    let measured = ui_vis.measure(&(), Size::new(120, 120), &lctx);
+    // 20 (VisibleA) + 20 (HiddenB) + 0 (GoneC) = 40
+    assert_eq!(measured.height, 40);
+    assert_eq!(ui_vis.focus_count(&()), 1);
+
+    // 2. Anchored absolute positioning (BottomRight + offset) + TextAlign::End + SpaceEvenly + align_self
+    let ui_layout = Column::new()
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .main_align(MainAlign::SpaceEvenly)
+        .cross_align(CrossAlign::Start)
+        .children((
+            Label::new("Right")
+                .width(100.px())
+                .height(16.px())
+                .text_align(TextAlign::End),
+            Container::empty()
+                .size(20.px(), 10.px())
+                .bg(ColorToken::Success)
+                .align_self(CrossAlign::End),
+            Container::empty()
+                .size(10.px(), 10.px())
+                .bg(ColorToken::Warning)
+                .absolute_anchored(Anchor::BottomRight, -2, -2),
+        ));
+    struct LayoutCanvas {
+        w: u32,
+        h: u32,
+        pixels: Vec<Color>,
+    }
+    impl LayoutCanvas {
+        fn new(w: u32, h: u32) -> Self {
+            Self {
+                w,
+                h,
+                pixels: vec![Color::BLACK; (w as usize).saturating_mul(h as usize)],
+            }
+        }
+        fn pixel_at(&self, x: u32, y: u32) -> Color {
+            self.pixels
+                .get((y as usize).saturating_mul(self.w as usize).saturating_add(x as usize))
+                .copied()
+                .unwrap_or(Color::BLACK)
+        }
+    }
+    impl Renderer for LayoutCanvas {
+        type Error = Infallible;
+        fn viewport(&self) -> Size {
+            Size::new(self.w, self.h)
+        }
+        fn draw_pixel(&mut self, pos: Point, color: Color) -> Result<(), Self::Error> {
+            if pos.x >= 0 && pos.y >= 0 && (pos.x as u32) < self.w && (pos.y as u32) < self.h {
+                let idx = (pos.y as usize)
+                    .saturating_mul(self.w as usize)
+                    .saturating_add(pos.x as usize);
+                if let Some(p) = self.pixels.get_mut(idx) {
+                    *p = color;
+                }
+            }
+            Ok(())
+        }
+        fn fill_rect(&mut self, rect: Rect, color: Color) -> Result<(), Self::Error> {
+            let vis = rect.intersect(Rect::new(0, 0, self.w, self.h));
+            for y in vis.top()..vis.bottom() {
+                for x in vis.left()..vis.right() {
+                    let _ = self.draw_pixel(Point::new(x, y), color);
+                }
+            }
+            Ok(())
+        }
+    }
+
+    let mut app = App::new(ui_layout, Theme::dark());
+    let mut renderer = LayoutCanvas::new(100, 60);
+    assert!(app.render::<(), (), _>(&(), &mut renderer).is_ok());
+
+    // BottomRight anchored 10x10 box with (-2, -2) offset sits at (88..98, 48..58)
+    let warn = Theme::dark().color(ColorToken::Warning);
+    assert_eq!(renderer.pixel_at(92, 52), warn);
+    // align_self(CrossAlign::End) places 20x10 green box at x = 80..100
+    let ok_col = Theme::dark().color(ColorToken::Success);
+    let mut found_right_green = false;
+    for y in 0..60 {
+        if renderer.pixel_at(90, y) == ok_col {
+            found_right_green = true;
+            break;
+        }
+    }
+    assert!(found_right_green);
+}
+
+
+#[test]
+fn test_batch_static_style_across_widgets_shrinks_ram() {
+    use core::mem::{size_of, size_of_val};
+
+    const S: Style = Style::new()
+        .bg_token(ColorToken::Surface)
+        .padding(Edges::all(4))
+        .radius(6);
+
+    assert!(size_of_val(&Column::new().static_style(&S)) < size_of_val(&Column::new()));
+    assert!(size_of::<Switch<'static, (), (), &'static Style>>() < size_of::<Switch<'static, (), ()>>());
+    assert!(size_of::<Slider<(), (), &'static Style>>() < size_of::<Slider<(), ()>>());
+    assert!(size_of::<ProgressBar<(), &'static Style>>() < size_of::<ProgressBar<()>>());
+    assert!(size_of::<RingGauge<'static, (), &'static Style>>() < size_of::<RingGauge<'static, ()>>());
+    assert!(size_of::<Divider<&'static Style>>() < size_of::<Divider>());
+    assert!(size_of::<Spinner<&'static Style>>() < size_of::<Spinner>());
+
+    struct MiniState {
+        on: bool,
+        val: i32,
+        pct: u32,
+    }
+    let state = MiniState {
+        on: true,
+        val: 50,
+        pct: 75,
+    };
+
+    let inline_tree = Column::new().gap(4.px()).children((
+        Label::new("A"),
+        Switch::<MiniState, ()>::new(|s: &MiniState| s.on),
+        Slider::<MiniState, ()>::new(|s: &MiniState| s.val, 0, 100),
+        ProgressBar::new(|s: &MiniState| s.pct, 100),
+        Divider::horizontal(),
+    ));
+    let static_tree = Column::new().static_style(&S).gap(4.px()).children((
+        Label::new("A").static_style(&S),
+        Switch::new(|s: &MiniState| s.on).static_style(&S),
+        Slider::new(|s: &MiniState| s.val, 0, 100).static_style(&S),
+        ProgressBar::new(|s: &MiniState| s.pct, 100).static_style(&S),
+        Divider::horizontal().static_style(&S),
+    ));
+
+    // Entire static-styled subtree must use significantly less RAM than inline-styled subtree
+    assert!(size_of_val(&static_tree) + 200 < size_of_val(&inline_tree));
+
+    let mut app = App::new(static_tree, Theme::dark());
+    let mut renderer = MockRenderer::new(200, 120);
+    assert!(app.render::<MiniState, (), _>(&state, &mut renderer).is_ok());
+}

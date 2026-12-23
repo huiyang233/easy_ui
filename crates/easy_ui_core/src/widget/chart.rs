@@ -2,16 +2,15 @@
 
 use crate::color::Color;
 use crate::geometry::{Edges, Point, Rect, Size};
-use crate::impl_styled;
 use crate::input::{EventResult, UiEvent};
 use crate::layout::{EventCtx, LayoutCtx, RenderCtx};
 use crate::render::{Renderer, render_box};
-use crate::style::Style;
+use crate::style::{Style, StyleRef, Styled};
 use crate::theme::{ColorToken, ColorValue};
 use crate::widget::traits::Widget;
 
-/// Real-time line/area chart widget reading `&[i32]` samples directly from `State` (zero-copy).
-pub struct Chart<State> {
+/// Real-time line/area chart widget reading `&[i32]` samples directly from `State` (zero-copy, supports `.static_style(&'static Style)`).
+pub struct Chart<State, S: StyleRef = Style> {
     data_fn: fn(&State) -> &[i32],
     min_val: Option<i32>,
     max_val: Option<i32>,
@@ -20,10 +19,10 @@ pub struct Chart<State> {
     show_grid: bool,
     show_dots: bool,
     fill_area: bool,
-    style: Style,
+    style: S,
 }
 
-impl<State> Chart<State> {
+impl<State> Chart<State, Style> {
     /// Creates a new line chart bound to a zero-copy sample slice in `State`.
     #[must_use]
     pub const fn new(data_fn: fn(&State) -> &[i32]) -> Self {
@@ -41,6 +40,24 @@ impl<State> Chart<State> {
                 .border(1, ColorValue::Token(ColorToken::Border))
                 .radius(6)
                 .padding(Edges::all(6)),
+        }
+    }
+}
+
+impl<State, S: StyleRef> Chart<State, S> {
+    /// Replaces the chart's style with a Flash-resident `&'static Style` pointer.
+    #[must_use]
+    pub fn static_style(self, style: &'static Style) -> Chart<State, &'static Style> {
+        Chart {
+            data_fn: self.data_fn,
+            min_val: self.min_val,
+            max_val: self.max_val,
+            line_color: self.line_color,
+            line_width: self.line_width,
+            show_grid: self.show_grid,
+            show_dots: self.show_dots,
+            fill_area: self.fill_area,
+            style,
         }
     }
 
@@ -88,7 +105,17 @@ impl<State> Chart<State> {
     }
 }
 
-impl_styled!(Chart<State>, style);
+impl<State> Styled for Chart<State, Style> {
+    #[inline]
+    fn style_mut(&mut self) -> &mut Style {
+        &mut self.style
+    }
+
+    #[inline]
+    fn style_ref(&self) -> &Style {
+        &self.style
+    }
+}
 
 #[derive(Clone, Copy)]
 struct ChartDrawOpts {
@@ -201,18 +228,19 @@ fn render_chart_series<R: Renderer>(
     Ok(())
 }
 
-impl<State, Msg> Widget<State, Msg> for Chart<State> {
+impl<State, Msg, S: StyleRef> Widget<State, Msg> for Chart<State, S> {
     fn widget_style(&self) -> &Style {
-        &self.style
+        self.style.as_style()
     }
 
     fn measure(&self, _state: &State, available: Size, _ctx: &LayoutCtx<'_>) -> Size {
+        let style = self.style.as_style();
         Size::new(
-            self.style
+            style
                 .width
                 .resolve(available.width)
                 .unwrap_or(available.width),
-            self.style.height.resolve(available.height).unwrap_or(80),
+            style.height.resolve(available.height).unwrap_or(80),
         )
     }
 
@@ -222,7 +250,7 @@ impl<State, Msg> Widget<State, Msg> for Chart<State> {
         rect: Rect,
         ctx: &mut RenderCtx<'_, '_, R>,
     ) -> Result<(), R::Error> {
-        let content = render_box(ctx.renderer, rect, &self.style, ctx.theme)?;
+        let content = render_box(ctx.renderer, rect, self.style.as_style(), ctx.theme)?;
         let samples = (self.data_fn)(state);
         let color = self
             .line_color
@@ -254,12 +282,12 @@ impl<State, Msg> Widget<State, Msg> for Chart<State> {
     }
 }
 
-/// Compact borderless inline mini-chart (`Sparkline`) ideal for telemetry cards and list rows.
-pub struct Sparkline<State> {
-    inner: Chart<State>,
+/// Compact borderless inline mini-chart (`Sparkline`, supports `.static_style(&'static Style)`).
+pub struct Sparkline<State, S: StyleRef = Style> {
+    inner: Chart<State, S>,
 }
 
-impl<State> Sparkline<State> {
+impl<State> Sparkline<State, Style> {
     /// Creates a borderless compact sparkline bound to `&[i32]` samples in `State`.
     #[must_use]
     pub const fn new(data_fn: fn(&State) -> &[i32]) -> Self {
@@ -275,6 +303,16 @@ impl<State> Sparkline<State> {
                 fill_area: true,
                 style: Style::new(),
             },
+        }
+    }
+}
+
+impl<State, S: StyleRef> Sparkline<State, S> {
+    /// Replaces the sparkline's style with a Flash-resident `&'static Style` pointer.
+    #[must_use]
+    pub fn static_style(self, style: &'static Style) -> Sparkline<State, &'static Style> {
+        Sparkline {
+            inner: self.inner.static_style(style),
         }
     }
 
@@ -308,7 +346,7 @@ impl<State> Sparkline<State> {
     }
 }
 
-impl<State> crate::style::Styled for Sparkline<State> {
+impl<State> Styled for Sparkline<State, Style> {
     #[inline]
     fn style_mut(&mut self) -> &mut Style {
         &mut self.inner.style
@@ -320,23 +358,19 @@ impl<State> crate::style::Styled for Sparkline<State> {
     }
 }
 
-impl<State, Msg> Widget<State, Msg> for Sparkline<State> {
+impl<State, Msg, S: StyleRef> Widget<State, Msg> for Sparkline<State, S> {
     fn widget_style(&self) -> &Style {
-        &self.inner.style
+        self.inner.style.as_style()
     }
 
     fn measure(&self, _state: &State, available: Size, _ctx: &LayoutCtx<'_>) -> Size {
+        let style = self.inner.style.as_style();
         Size::new(
-            self.inner
-                .style
+            style
                 .width
                 .resolve(available.width)
                 .unwrap_or(available.width),
-            self.inner
-                .style
-                .height
-                .resolve(available.height)
-                .unwrap_or(28),
+            style.height.resolve(available.height).unwrap_or(28),
         )
     }
 
@@ -346,7 +380,7 @@ impl<State, Msg> Widget<State, Msg> for Sparkline<State> {
         rect: Rect,
         ctx: &mut RenderCtx<'_, '_, R>,
     ) -> Result<(), R::Error> {
-        <Chart<State> as Widget<State, Msg>>::render(&mut self.inner, state, rect, ctx)
+        <Chart<State, S> as Widget<State, Msg>>::render(&mut self.inner, state, rect, ctx)
     }
 
     fn handle_event(
