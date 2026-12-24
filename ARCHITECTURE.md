@@ -22,34 +22,35 @@
 ```text
 easy_ui/
 ├── crates/
+│   ├── easy_ui/                # Unified facade crate (feature-gated re-exports)
 │   ├── easy_ui_core/           # Core crate (zero external deps, no_std, 0 unsafe, 0 panic)
 │   │   └── src/
-│   │       ├── lib.rs
-│   │       ├── geometry/       # Geometry & units (Point / Size / Rect / Edges / Length)
-│   │       │   └── mod.rs
-│   │       ├── color/          # Color trait & built-in color formats (Mono / Rgb565 / Rgba8)
-│   │       │   └── mod.rs
-│   │       ├── theme/          # Theme<C> + ColorToken semantic palette + built-in light/dark/mono themes
-│   │       │   └── mod.rs
-│   │       ├── style/          # Style<C> / InheritedStyle<C> / Styled trait / impl_styled! macro
-│   │       │   └── mod.rs
-│   │       ├── render/         # Renderer trait / default software drawing / ClipStack / TextMeasurer / fonts / dirty rects
-│   │       │   └── mod.rs
-│   │       ├── layout/         # Flex layout / Absolute layout / Overflow scroll model
-│   │       │   └── mod.rs
-│   │       ├── input/          # RawInput / NavEvent / PointerEvent / InputMapper / FocusManager
-│   │       │   └── mod.rs
-│   │       ├── anim/           # Animatable trait / fixed-point easing & spring / Animated<T> / focus ring animation
-│   │       │   └── mod.rs
-│   │       ├── widget/         # Label / Button / Container / ListView and other core widgets
-│   │       │   └── mod.rs
-│   │       └── app/            # App lifecycle & main-loop orchestration (input -> update -> tick -> layout -> render)
-│   │           └── mod.rs
-│   ├── easy_ui_soft/           # (Optional) Generic software framebuffer backend (writes pixel slices directly; works with bare-metal LCD or desktop windows)
-│   ├── easy_ui_eg/             # (Optional) embedded-graphics adapter (~20 lines of glue code)
-│   └── easy_ui_wgpu/           # (Future) wgpu GPU-accelerated backend (overrides rounded rect / rect / text rendering)
+│   │       ├── geometry/       # Geometry & units (Point / Size / Rect / CompactRect / Edges / Length)
+│   │       ├── color/          # Unified Color (RGBA8) + hardware conversions (Mono / Rgb565 / SWAR)
+│   │       ├── theme/          # Theme + ColorToken semantic palette + light/dark/mono themes
+│   │       ├── style/          # Two-layer Style (<= 64 B) / LayoutStyle / StyleRef (&'static Style) / Styled
+│   │       ├── render/         # Renderer / ClippedRenderer / RotatedRenderer / EUF2 / DirtyRegion<8>
+│   │       ├── layout/         # Flex / Absolute / Overflow + zero-cost ScrollSlot (NoScroll / ScrollState)
+│   │       ├── input/          # RawInput (Touch / Key / Encoder / EncoderButton) / TouchCalibration / FocusId / GestureRecognizer
+│   │       ├── anim/           # Fixed-point easing & spring / Animated<T> / next_tick_in_ms()
+│   │       ├── nav/            # NavStack / Router / LazyRouter + define_pages! / PageTransition
+│   │       ├── widget/         # Full HMI widget library (Flex/Stack/Grid/SpinBox/Roller/FormatLabel/Modal/ListView/WithFocusId/...)
+│   │       └── app/            # App lifecycle, dirty-rect & band rendering, low-power sleep scheduling, PerfOverlay
+│   ├── easy_ui_soft/           # Software framebuffers (Rgb32 / Rgb565 / Strip / MonoPageFramebuffer / PingPongDirtyBandFlusher)
+│   ├── easy_ui_eg/             # embedded-graphics-core DrawTarget adapter
+│   ├── easy_ui_stm32_dma2d/    # Zero-unsafe STM32 DMA2D (Chrom-ART) hardware 2D acceleration adapter
+│   ├── easy_ui_wgpu/           # wgpu GPU-accelerated desktop backend
+│   ├── easy_ui_image/          # Compile-time image! proc-macro (SVG/PNG/JPG/BMP) + optional decoders
+│   └── easy_ui_ttf/            # Runtime .ttf/.ttc fontdue provider (no_std + alloc)
+├── tools/
+│   ├── easy_ui_fontgen/        # Offline EUF2 4-bit anti-aliased subset font baker
+│   └── easy_ui_bench/          # RAM footprint & rendering/layout micro-benchmark harness
 └── examples/
-    └── simulator/              # Desktop simulator demo (mouse simulates touch; keyboard simulates buttons & rotary encoder)
+    ├── widget_testbed/         # PC all-widgets interactive QA testbed
+    ├── smart_dashboard/        # Desktop IoT dashboard showcase
+    ├── wokwi_esp32c6/          # ESP32-C6 + ILI9341 Wokwi firmware
+    ├── stm32f407_spark/        # STM32F407 Spark V1 Embassy async firmware
+    └── stm32f407_launcher/     # STM32F407 async Launcher firmware
 ```
 
 ---
@@ -298,6 +299,13 @@ Key { code, state }     ──▶  (Minimal-key customization) ─▶         �
   - Implement unified input (touch + keyboard + encoder) + sliding focus ring animation
   - Run desktop simulator demo (live theme switching, scrollable list, mouse/keyboard/encoder input)
 - **v0.2 — Polish & Embedded Verification**
+  - Unified display-agnostic `Color`, `EventResult<Msg>`, `UiError`, and `easy_ui` facade crate
+  - Two-layer `Style` / `LayoutStyle` separation, `StyleRef` (`&'static Style`), `LazyRouter`, `easy_ui_stm32_dma2d`, `easy_ui_wgpu`, `easy_ui_image`, and STM32F407 / ESP32-C6 real hardware verification
+- **v0.3 — Embedded Optimization, HMI Completeness & Ergonomics**
+  - Zero-cost optional widget slots (`NoScroll`, `NoMarquee`, `NoModalBody`, `NoFocusOverride`, exact-capacity `CompactLayoutCache`) and `EUF2` compact zero-RAM-table font format
+  - Zero-heap dynamic formatting (`FormatLabel` / `TextBuf`), `App::next_tick_in_ms()` low-power deep-sleep scheduling, `MonoPageFramebuffer`, and `PingPongDirtyBandFlusher`
+  - New HMI widgets & utilities: `Stack`, `Grid`, `SpinBox`, `Roller`, `RotatedRenderer`, `TouchCalibration`, `.flex(grow)` shorthand
+  - Zero-cost `FocusId` + programmatic `App` focus APIs, 3-mode rich `Modal` with text wrapping and focus restoration, `RawInput::EncoderButton` long-press (`LongConfirm` → `Back`), 2-stage accelerated key-hold repeat, multi-step encoder `delta`, and `ListView::confirm_to_scroll(bool)`
   - Dirty-rectangle partial refresh optimization
   - Extended widgets (`Slider`, `Switch`, `ProgressBar`, `Modal`) and multi-page routing helpers
   - Provide `easy_ui_eg` adapter and verify unmodified execution on real MCUs / `embedded-graphics`

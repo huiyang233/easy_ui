@@ -4,6 +4,7 @@
 
 **A modern, zero-unsafe, `#![no_std]` embedded UI framework written in pure Rust.**
 
+[![Version](https://img.shields.io/badge/version-0.3.0-teal.svg)](./CHANGELOG.md)
 [![Rust 2024](https://img.shields.io/badge/rust-edition%202024-orange.svg)](https://www.rust-lang.org/)
 [![no_std](https://img.shields.io/badge/no__std-zero%20deps%20core-brightgreen.svg)](#architecture--workspace)
 [![unsafe](https://img.shields.io/badge/unsafe-0%25%20forbidden-blue.svg)](#why-easy-ui)
@@ -35,13 +36,14 @@ All screenshots below are rendered directly by `easy_ui_core` + `easy_ui_soft` (
 - **Zero-Dependency Core & Swappable Backends**: `easy_ui_core` has **zero external crate dependencies**. Implement just 3 primitives (`viewport`, `draw_pixel`, `fill_rect`, plus optional `blend_pixel`) to target any display driver, software framebuffer, `embedded-graphics`, STM32 DMA2D, or `wgpu`.
 - **256-Level Pure-Integer SDF Anti-Aliasing**: Rounded rectangles, circles, lines, and ring gauges use fixed-point Signed Distance Fields with 1/8 octant symmetry (zero floating-point math, zero color bleed). Need maximum speed on low-clock MCUs or 1-bit OLEDs? Enable `--features easy_ui_core/fast-shapes` for zero-`isqrt` rendering.
 - **Deterministic Memory & Zero Heap Fragmentation**:
-  - Static UI trees live cleanly on stack/static memory with compile-time type safety.
+  - Static UI trees live cleanly on stack/static memory with compile-time type safety and zero-cost optional widget slots (`StyleRef` Flash `&'static Style`, `NoScroll`, `NoMarquee`, `NoModalBody`, exact-capacity layout caches).
+  - **`FormatLabel` & `TextBuf`**: Zero-heap integer, fixed-point, and hex formatting for live sensor readouts without `alloc` or `core::fmt` Flash bloat.
   - **`LazyRouter` + `define_pages!`**: Multi-page apps only hold the active page in RAM (`size = max(page)` instead of `sum(pages)`), while `NavStack` preserves navigation history and focus restoration automatically.
-- **Dirty-Rectangle Partial Refresh**: Built-in `DirtyRegion<8>` and `App::render_dirty` minimize SPI/I2C bus transfers to only the pixels that changed.
-- **Display-Agnostic Unified `Color`**: Widgets, styles, and themes never carry color generics—write UI code once and deploy seamlessly across RGB888, RGB565, and 1-bit monochrome OLEDs.
-- **Unified Input & Gesture Engine**: First-class support for touchscreens, keyboards, 3-button rotary encoders, and hybrid setups, with a zero-alloc gesture recognizer (`Click`, `LongPress`, `LongPressRepeat`, `Drag`, `Swipe`, `Adjust`) and customizable focus rings (`FocusRingStyle`).
+- **Dirty-Rectangle Partial Refresh & Low-Power Sleep**: Built-in `DirtyRegion<8>`, `App::render_dirty`, `PingPongDirtyBandFlusher`, and `App::next_tick_in_ms() -> Option<u32>` minimize SPI/I2C transfers and let battery-powered MCUs enter WFI / Deep Sleep when idle.
+- **Display-Agnostic Unified `Color` & Rotation**: Widgets, styles, and themes never carry color generics—deploy seamlessly across RGB888, RGB565, and 1-bit monochrome OLEDs (`MonoPageFramebuffer`), with zero-alloc `RotatedRenderer` (`0°`/`90°`/`180°`/`270°`) and `TouchCalibration`.
+- **Unified Input, Focus & Gesture Engine**: First-class support for touchscreens, keyboards, and rotary encoders (`RawInput::Encoder` multi-step delta + `RawInput::EncoderButton` short/long-press with `LongConfirm` → `Back` fallback), 2-stage accelerated key-hold repeat, zero-cost `FocusId` (`.with_focus_id(...)` + `App::focus_by_id(...)`), and customizable focus rings (`FocusRingStyle`).
 - **Complete Font & Image Ecosystem**:
-  - Zero-copy `.euf` 4-bit anti-aliased bitmap fonts (`0 RAM`) baked via `easy_ui_fontgen` (auto-scans Rust source code for used glyphs, supports CJK presets).
+  - Zero-copy `.euf` (`EUF2`) 4-bit anti-aliased bitmap fonts (`<= 48 B` RAM, O(1) ASCII Flash lookup) baked via `easy_ui_fontgen` (auto-scans Rust source code for used glyphs, supports CJK presets).
   - Optional `easy_ui_ttf` for runtime `.ttf` / `.ttc` rendering (`no_std + alloc`).
   - `easy_ui_image`: Compile-time `image!("assets/icon.svg", format = auto, size = (32, 32))` proc-macro baking SVG/PNG/JPG/BMP directly into Flash, plus optional `no_std` zero-alloc BMP and runtime PNG/JPG decoders.
 
@@ -103,10 +105,10 @@ let router = LazyRouter::<DeviceState, Route, ActivePage, 8>::new(
 
 | Category | Widgets |
 | :--- | :--- |
-| **Layout & Containers** | `Column`, `Row`, `Flex`, `Container`, `Divider`, `Tabs`, `TabView`, `BottomNav`, `BottomNavView`, `Carousel`, `Modal`, `ToastOverlay` |
-| **Display & Media** | `Label` (`Clip` / `Ellipsis` / `Wrap` / `Marquee`), `DynamicLabel`, `Image`, `DynamicImage`, `ProgressBar`, `RingGauge`, `Chart`, `Sparkline`, `Spinner`, `Canvas` |
-| **Inputs & Forms** | `Button`, `Switch`, `Slider`, `Checkbox`, `Radio`, `Select` (floating dropdown), `TextInput`, `VirtualKeyboard` (QWERTY + Numeric) |
-| **Data & Navigation** | `ListView`, `CustomListView` (virtualized custom row painter), `Router`, `LazyRouter` (with `PageTransition`), `NavStack`, `PerfOverlay` (FPS / CPU / RAM) |
+| **Layout & Containers** | `Column`, `Row`, `Flex` (with `.flex(grow)`), `Stack`, `Grid`, `Container`, `Divider`, `Tabs`, `TabView`, `BottomNav`, `BottomNavView`, `Carousel`, `Modal` (text / `.body(widget)` / `Modal::custom`), `ToastOverlay` |
+| **Display & Media** | `Label` (`Clip` / `Ellipsis` / `Wrap` / `Marquee`), `DynamicLabel`, `FormatLabel`, `Image`, `DynamicImage`, `ProgressBar`, `RingGauge`, `Chart`, `Sparkline`, `Spinner`, `Canvas` |
+| **Inputs & Forms** | `Button`, `Switch`, `Slider`, `SpinBox`, `Roller`, `Checkbox`, `Radio`, `Select` (floating dropdown), `TextInput`, `VirtualKeyboard` (QWERTY + Numeric), `WithFocusId` |
+| **Data & Navigation** | `ListView` & `CustomListView` (virtualized + `.confirm_to_scroll(bool)`), `Router`, `LazyRouter` (with `PageTransition`), `NavStack`, `PerfOverlay` (FPS / CPU / RAM) |
 
 ---
 
@@ -132,14 +134,16 @@ Tested on **RT-Thread Spark V1 (STM32F407ZGT6, 240×240 ST7789V3 FSMC 8080)** ru
 
 | Crate / Directory | Description | `no_std` |
 | :--- | :--- | :---: |
-| [`crates/easy_ui_core`](./crates/easy_ui_core) | Zero-dependency core: widgets, Flex/Absolute layout, SDF renderer, dirty regions, themes, gestures, animations, routing | Yes |
-| [`crates/easy_ui_soft`](./crates/easy_ui_soft) | Software framebuffers (`Rgb32Framebuffer`, `Rgb565Framebuffer`, low-RAM `Rgb565StripFramebuffer`) with dirty-rect tracking | Yes |
+| [`crates/easy_ui`](./crates/easy_ui) | Unified facade crate re-exporting core, backends, image macros, and fonts via Cargo features | Yes |
+| [`crates/easy_ui_core`](./crates/easy_ui_core) | Zero-dependency core: widgets, Flex/Stack/Grid/Absolute layout, SDF renderer, `RotatedRenderer`, `TouchCalibration`, dirty regions, `FocusId`, gestures, animations, routing | Yes |
+| [`crates/easy_ui_soft`](./crates/easy_ui_soft) | Software framebuffers (`Rgb32Framebuffer`, `Rgb565Framebuffer`, `Rgb565StripFramebuffer`, `MonoPageFramebuffer`, `PingPongDirtyBandFlusher`) with dirty-rect tracking | Yes |
 | [`crates/easy_ui_eg`](./crates/easy_ui_eg) | `embedded-graphics-core` `DrawTarget` adapter (`mipidsi`, `st7789`, `ili9341`, `ssd1306`, etc.) | Yes |
-| [`crates/easy_ui_stm32_dma2d`](./crates/easy_ui_stm32_dma2d) | Safe (`0 unsafe`) STM32 DMA2D (Chrom-ART) hardware 2D acceleration adapter (R2M fill + M2M_BLEND) | Yes |
+| [`crates/easy_ui_stm32_dma2d`](./crates/easy_ui_stm32_dma2d) | Safe (`0 unsafe`) STM32 DMA2D (Chrom-ART) hardware 2D acceleration adapter (R2M fill + M2M_BLEND + RGB565 blit + A4 glyph hooks) | Yes |
 | [`crates/easy_ui_wgpu`](./crates/easy_ui_wgpu) | Hardware-accelerated `wgpu` GPU backend with dirty-row incremental texture upload | `std` |
 | [`crates/easy_ui_image`](./crates/easy_ui_image) | Compile-time `image!` proc-macro (SVG/PNG/JPG/BMP to Flash) + optional zero-alloc BMP & runtime decoders | Yes |
 | [`crates/easy_ui_ttf`](./crates/easy_ui_ttf) | Runtime `.ttf` / `.ttc` anti-aliased font provider powered by `fontdue` | `alloc` |
-| [`tools/easy_ui_fontgen`](./tools/easy_ui_fontgen) | Offline CLI to bake zero-copy 4-bit `.euf` font subsets from `.ttf` / `.ttc` | `std` |
+| [`tools/easy_ui_fontgen`](./tools/easy_ui_fontgen) | Offline CLI to bake zero-copy 4-bit `.euf` (`EUF2`) font subsets from `.ttf` / `.ttc` | `std` |
+| [`tools/easy_ui_bench`](./tools/easy_ui_bench) | Built-in RAM footprint and rendering/layout micro-benchmark harness | `std` |
 
 ---
 
@@ -148,6 +152,9 @@ Tested on **RT-Thread Spark V1 (STM32F407ZGT6, 240×240 ST7789V3 FSMC 8080)** ru
 ### Run Desktop Examples
 
 ```bash
+# All-Widgets Interactive QA Testbed (28 widgets, 24-item live checklist, OLED sim, Modal::body, FocusId)
+cargo run --release -p easy_ui_widget_testbed
+
 # Polished English Smart IoT Dashboard (Overview + Devices + Carousel)
 cargo run -p easy_ui_smart_dashboard
 
@@ -189,6 +196,7 @@ cargo run -p easy_ui_fontgen -- \
 
 ## Documentation
 
+- [Changelog](./CHANGELOG.md) — Release notes for `v0.3.0` and earlier versions.
 - [Architecture Guide](./ARCHITECTURE.md) — Internal design, layout pass, rendering pipeline, and memory model.
 - [Contributing Guide](./CONTRIBUTING.md) — Coding standards, widget authoring checklist, and safety rules.
 - [ESP32-C6 Wokwi Example](./examples/wokwi_esp32c6) — Running Easy UI on a simulated ESP32-C6 + ILI9341 SPI display with rotary encoder.
