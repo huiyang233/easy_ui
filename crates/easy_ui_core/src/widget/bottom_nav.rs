@@ -7,11 +7,10 @@ use core::marker::PhantomData;
 
 use crate::color::Color;
 use crate::geometry::{Point, Rect, Size};
-use crate::impl_styled;
 use crate::input::{EventResult, PointerEvent, UiEvent};
 use crate::layout::{EditNavAction, EventCtx, LayoutCtx, RenderCtx};
-use crate::render::{Renderer, render_box};
-use crate::style::{FontId, Style, Styled};
+use crate::render::{DirtyRegion, Renderer, render_box};
+use crate::style::{FontId, Style, StyleRef, Styled};
 use crate::theme::{ColorToken, ColorValue};
 use crate::widget::image::{ImageData, ImageFit, render_image_data};
 use crate::widget::traits::Widget;
@@ -210,16 +209,16 @@ fn render_bottom_nav_items<'a, R: Renderer>(
     Ok(())
 }
 
-/// Standalone Android/iOS-style bottom navigation bar (pair freely with `Router` or `LazyRouter`).
-pub struct BottomNav<'a, State, Msg> {
+/// Standalone Android/iOS-style bottom navigation bar (pair freely with `Router` or `LazyRouter`; supports `.static_style(&'static Style)`).
+pub struct BottomNav<'a, State, Msg, S: StyleRef = Style> {
     items: &'a [BottomNavItem<'a>],
     active_fn: fn(&State) -> usize,
     on_change: Option<fn(usize) -> Msg>,
     on_change_state: Option<fn(&mut State, usize)>,
-    style: Style,
+    style: S,
 }
 
-impl<'a, State, Msg> BottomNav<'a, State, Msg> {
+impl<'a, State, Msg> BottomNav<'a, State, Msg, Style> {
     /// Creates a standalone bottom navigation bar borrowing a slice of [`BottomNavItem`].
     #[must_use]
     pub const fn new(items: &'a [BottomNavItem<'a>], active_fn: fn(&State) -> usize) -> Self {
@@ -229,6 +228,23 @@ impl<'a, State, Msg> BottomNav<'a, State, Msg> {
             on_change: None,
             on_change_state: None,
             style: default_bottom_bar_style(),
+        }
+    }
+}
+
+impl<'a, State, Msg, S: StyleRef> BottomNav<'a, State, Msg, S> {
+    /// Replaces the bottom bar's style with a Flash-resident `&'static Style` pointer.
+    #[must_use]
+    pub fn static_style(
+        self,
+        style: &'static Style,
+    ) -> BottomNav<'a, State, Msg, &'static Style> {
+        BottomNav {
+            items: self.items,
+            active_fn: self.active_fn,
+            on_change: self.on_change,
+            on_change_state: self.on_change_state,
+            style,
         }
     }
 
@@ -247,28 +263,39 @@ impl<'a, State, Msg> BottomNav<'a, State, Msg> {
     }
 }
 
-impl_styled!(BottomNav<'a, State, Msg>, style);
+impl<State, Msg> Styled for BottomNav<'_, State, Msg, Style> {
+    #[inline]
+    fn style_mut(&mut self) -> &mut Style {
+        &mut self.style
+    }
 
-impl<State, Msg> Widget<State, Msg> for BottomNav<'_, State, Msg> {
-    fn widget_style(&self) -> &Style {
+    #[inline]
+    fn style_ref(&self) -> &Style {
         &self.style
+    }
+}
+
+impl<State, Msg, S: StyleRef> Widget<State, Msg> for BottomNav<'_, State, Msg, S> {
+    fn widget_style(&self) -> &Style {
+        self.style.as_style()
     }
 
     fn measure(&self, _state: &State, available: Size, ctx: &LayoutCtx<'_>) -> Size {
-        let inherited = ctx.inherited.inherit(&self.style);
+        let style = self.style.as_style();
+        let inherited = ctx.inherited.inherit(style);
         let has_icons = self.items.iter().any(|i| i.icon.is_some());
-        let h = resolve_bottom_bar_height(&self.style, has_icons, inherited.font, ctx.fonts);
+        let h = resolve_bottom_bar_height(style, has_icons, inherited.font, ctx.fonts);
         Size::new(
-            self.style
+            style
                 .width
                 .resolve(available.width)
                 .unwrap_or(available.width),
-            self.style.height.resolve(available.height).unwrap_or(h),
+            style.height.resolve(available.height).unwrap_or(h),
         )
     }
 
     fn focus_count(&self, _state: &State) -> usize {
-        if self.style.disabled == Some(true) || self.items.is_empty() {
+        if self.style.as_style().disabled == Some(true) || self.items.is_empty() {
             0
         } else {
             1
@@ -281,7 +308,8 @@ impl<State, Msg> Widget<State, Msg> for BottomNav<'_, State, Msg> {
         rect: Rect,
         ctx: &mut RenderCtx<'_, '_, R>,
     ) -> Result<(), R::Error> {
-        let inherited = ctx.inherited.inherit(&self.style);
+        let style = self.style.as_style();
+        let inherited = ctx.inherited.inherit(style);
         if !inherited.disabled && !self.items.is_empty() {
             let _ = ctx.next_focus_slot(rect);
         }
@@ -293,7 +321,7 @@ impl<State, Msg> Widget<State, Msg> for BottomNav<'_, State, Msg> {
         };
         render_bottom_nav_items(
             rect,
-            &self.style,
+            style,
             inherited.font,
             count,
             active,
@@ -309,7 +337,8 @@ impl<State, Msg> Widget<State, Msg> for BottomNav<'_, State, Msg> {
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
     ) -> EventResult<Msg> {
-        let inherited = ctx.inherited.inherit(&self.style);
+        let style = self.style.as_style();
+        let inherited = ctx.inherited.inherit(style);
         if inherited.disabled || self.items.is_empty() {
             return EventResult::Ignored;
         }
@@ -337,7 +366,7 @@ impl<State, Msg> Widget<State, Msg> for BottomNav<'_, State, Msg> {
         if let UiEvent::Pointer(PointerEvent::Click(pos)) = event
             && rect.contains(pos)
         {
-            let content = rect.inset(self.style.padding);
+            let content = rect.inset(style.padding);
             let rel_x = pos.x.saturating_sub(content.left()).max(0) as u32;
             let item_w = (content.size.width / count as u32).max(1);
             let idx = (rel_x / item_w).min(count.saturating_sub(1) as u32) as usize;
@@ -389,6 +418,10 @@ pub trait BottomNavList<State, Msg> {
     ) -> EventResult<Msg>;
     /// Advances animations on the destination widget at `index`.
     fn tick_at(&mut self, index: usize, dt_ms: u32) -> bool;
+    /// Advances animations on the destination widget at `index` with fine-grained dirty reporting.
+    fn tick_dirty_at(&mut self, index: usize, dt_ms: u32, dirty: &mut DirtyRegion<8>) -> bool;
+    /// Returns earliest wakeup delay on the destination page at `index`.
+    fn next_tick_at(&self, index: usize) -> Option<u32>;
     /// Renders overlays of the destination widget at `index`.
     fn render_overlay_at<R: Renderer>(
         &mut self,
@@ -458,6 +491,14 @@ impl<State, Msg> BottomNavList<State, Msg> for EmptyNavPages {
 
     fn tick_at(&mut self, _index: usize, _dt_ms: u32) -> bool {
         false
+    }
+
+    fn tick_dirty_at(&mut self, _index: usize, _dt_ms: u32, _dirty: &mut DirtyRegion<8>) -> bool {
+        false
+    }
+
+    fn next_tick_at(&self, _index: usize) -> Option<u32> {
+        None
     }
 
     fn render_overlay_at<R: Renderer>(
@@ -562,6 +603,24 @@ where
         }
     }
 
+    fn tick_dirty_at(&mut self, index: usize, dt_ms: u32, dirty: &mut DirtyRegion<8>) -> bool {
+        let head_len = self.head.count();
+        if index == head_len {
+            self.widget.tick_dirty(dt_ms, dirty)
+        } else {
+            self.head.tick_dirty_at(index, dt_ms, dirty)
+        }
+    }
+
+    fn next_tick_at(&self, index: usize) -> Option<u32> {
+        let head_len = self.head.count();
+        if index == head_len {
+            self.widget.next_tick_in_ms()
+        } else {
+            self.head.next_tick_at(index)
+        }
+    }
+
     fn render_overlay_at<R: Renderer>(
         &mut self,
         index: usize,
@@ -595,21 +654,23 @@ where
     }
 }
 
-/// All-in-one bottom navigation container pairing each destination with its content page.
+/// All-in-one bottom navigation container pairing each destination with its content page (supports `.static_style(&'static Style)`).
 ///
 /// The active content fills the top region while the bottom navigation bar is pinned at the bottom.
 /// For large multi-page apps needing `LazyRouter` RAM reuse, pair standalone [`BottomNav`] with `LazyRouter`.
-pub struct BottomNavView<State, Msg, Pages = EmptyNavPages> {
+pub struct BottomNavView<State, Msg, Pages = EmptyNavPages, S: StyleRef = Style> {
     active_fn: fn(&State) -> usize,
     on_change: Option<fn(usize) -> Msg>,
     on_change_state: Option<fn(&mut State, usize)>,
     bar_style: Style,
     pages: Pages,
-    style: Style,
+    last_active: u8,
+    pending_bar_focus: bool,
+    style: S,
     _marker: PhantomData<(State, Msg)>,
 }
 
-impl<State, Msg> BottomNavView<State, Msg, EmptyNavPages> {
+impl<State, Msg> BottomNavView<State, Msg, EmptyNavPages, Style> {
     /// Creates an empty `BottomNavView`; append destinations via `.item(...)`.
     #[must_use]
     pub const fn new(active_fn: fn(&State) -> usize) -> Self {
@@ -619,13 +680,34 @@ impl<State, Msg> BottomNavView<State, Msg, EmptyNavPages> {
             on_change_state: None,
             bar_style: default_bottom_bar_style(),
             pages: EmptyNavPages,
+            last_active: 0,
+            pending_bar_focus: false,
             style: Style::new(),
             _marker: PhantomData,
         }
     }
 }
 
-impl<State, Msg, Pages> BottomNavView<State, Msg, Pages> {
+impl<State, Msg, Pages, S: StyleRef> BottomNavView<State, Msg, Pages, S> {
+    /// Replaces this `BottomNavView`'s outer style with a Flash-resident `&'static Style` pointer.
+    #[must_use]
+    pub fn static_style(
+        self,
+        style: &'static Style,
+    ) -> BottomNavView<State, Msg, Pages, &'static Style> {
+        BottomNavView {
+            active_fn: self.active_fn,
+            on_change: self.on_change,
+            on_change_state: self.on_change_state,
+            bar_style: self.bar_style,
+            pages: self.pages,
+            last_active: self.last_active,
+            pending_bar_focus: self.pending_bar_focus,
+            style,
+            _marker: PhantomData,
+        }
+    }
+
     /// Appends a destination with label, optional icon, and content widget.
     #[must_use]
     pub fn item<W>(
@@ -633,7 +715,7 @@ impl<State, Msg, Pages> BottomNavView<State, Msg, Pages> {
         label: &'static str,
         icon: Option<ImageData<'static>>,
         widget: W,
-    ) -> BottomNavView<State, Msg, BottomNavEntry<Pages, W>> {
+    ) -> BottomNavView<State, Msg, BottomNavEntry<Pages, W>, S> {
         BottomNavView {
             active_fn: self.active_fn,
             on_change: self.on_change,
@@ -648,6 +730,8 @@ impl<State, Msg, Pages> BottomNavView<State, Msg, Pages> {
                 },
                 widget,
             },
+            last_active: self.last_active,
+            pending_bar_focus: self.pending_bar_focus,
             style: self.style,
             _marker: PhantomData,
         }
@@ -659,7 +743,7 @@ impl<State, Msg, Pages> BottomNavView<State, Msg, Pages> {
         self,
         item: BottomNavItem<'static>,
         widget: W,
-    ) -> BottomNavView<State, Msg, BottomNavEntry<Pages, W>> {
+    ) -> BottomNavView<State, Msg, BottomNavEntry<Pages, W>, S> {
         BottomNavView {
             active_fn: self.active_fn,
             on_change: self.on_change,
@@ -670,6 +754,8 @@ impl<State, Msg, Pages> BottomNavView<State, Msg, Pages> {
                 item,
                 widget,
             },
+            last_active: self.last_active,
+            pending_bar_focus: self.pending_bar_focus,
             style: self.style,
             _marker: PhantomData,
         }
@@ -703,7 +789,7 @@ impl<State, Msg, Pages> BottomNavView<State, Msg, Pages> {
         font: FontId,
         fonts: &dyn crate::render::FontProvider,
     ) -> (Rect, Rect) {
-        let inner = rect.inset(self.style.padding);
+        let inner = rect.inset(self.style.as_style().padding);
         let bar_h = resolve_bottom_bar_height(&self.bar_style, has_icons, font, fonts)
             .min(inner.size.height);
         let content_h = inner.size.height.saturating_sub(bar_h);
@@ -718,7 +804,7 @@ impl<State, Msg, Pages> BottomNavView<State, Msg, Pages> {
     }
 }
 
-impl<State, Msg, Pages> Styled for BottomNavView<State, Msg, Pages> {
+impl<State, Msg, Pages> Styled for BottomNavView<State, Msg, Pages, Style> {
     #[inline]
     fn style_mut(&mut self) -> &mut Style {
         &mut self.style
@@ -730,21 +816,22 @@ impl<State, Msg, Pages> Styled for BottomNavView<State, Msg, Pages> {
     }
 }
 
-impl<State, Msg, Pages> Widget<State, Msg> for BottomNavView<State, Msg, Pages>
+impl<State, Msg, Pages, S: StyleRef> Widget<State, Msg> for BottomNavView<State, Msg, Pages, S>
 where
     Pages: BottomNavList<State, Msg>,
 {
     fn widget_style(&self) -> &Style {
-        &self.style
+        self.style.as_style()
     }
 
     fn measure(&self, _state: &State, available: Size, _ctx: &LayoutCtx<'_>) -> Size {
+        let style = self.style.as_style();
         Size::new(
-            self.style
+            style
                 .width
                 .resolve(available.width)
                 .unwrap_or(available.width),
-            self.style
+            style
                 .height
                 .resolve(available.height)
                 .unwrap_or(available.height),
@@ -753,7 +840,7 @@ where
 
     fn focus_count(&self, state: &State) -> usize {
         let count = self.pages.count();
-        if self.style.disabled == Some(true) || count == 0 {
+        if self.style.as_style().disabled == Some(true) || count == 0 {
             return 0;
         }
         let active = (self.active_fn)(state).min(count.saturating_sub(1));
@@ -766,16 +853,31 @@ where
         rect: Rect,
         ctx: &mut RenderCtx<'_, '_, R>,
     ) -> Result<(), R::Error> {
-        let _ = render_box(ctx.renderer, rect, &self.style, ctx.theme)?;
+        let style = *self.style.as_style();
+        let _ = render_box(ctx.renderer, rect, &style, ctx.theme)?;
         let count = self.pages.count();
         if count == 0 {
             return Ok(());
         }
-        let inherited = ctx.inherited.inherit(&self.style);
+        let inherited = ctx.inherited.inherit(&style);
         let bar_font = inherited.inherit(&self.bar_style).font;
         let has_icons = self.pages.has_icons();
         let (content_rect, bar_rect) = self.split_rects(rect, has_icons, bar_font, ctx.fonts);
         let active = (self.active_fn)(state).min(count.saturating_sub(1));
+        self.last_active = active.min(usize::from(u8::MAX)) as u8;
+
+        // Re-anchor focus onto the bottom bar BEFORE rendering the newly switched page so
+        // variable page focus counts never cause focus to drift into page content or stall edit mode.
+        if self.pending_bar_focus && !inherited.disabled {
+            self.pending_bar_focus = false;
+            let content_slots = if content_rect.is_empty() {
+                0
+            } else {
+                self.pages.focus_count_at(active, state)
+            };
+            ctx.focus
+                .set_current(ctx.focus_cursor.saturating_add(content_slots));
+        }
 
         if !content_rect.is_empty() {
             let saved = ctx.inherited;
@@ -807,7 +909,7 @@ where
         ctx: &mut EventCtx<'_>,
     ) -> EventResult<Msg> {
         let count = self.pages.count();
-        let inherited = ctx.inherited.inherit(&self.style);
+        let inherited = ctx.inherited.inherit(self.style.as_style());
         if inherited.disabled || count == 0 {
             return EventResult::Ignored;
         }
@@ -815,6 +917,20 @@ where
         let has_icons = self.pages.has_icons();
         let (content_rect, bar_rect) = self.split_rects(rect, has_icons, bar_font, ctx.fonts);
         let active = (self.active_fn)(state).min(count.saturating_sub(1));
+        self.last_active = active.min(usize::from(u8::MAX)) as u8;
+
+        // If the previous interaction switched destinations (e.g. fast encoder spins before render),
+        // immediately re-anchor focus to the updated `bar_slot` before dispatching to page content.
+        if self.pending_bar_focus {
+            self.pending_bar_focus = false;
+            let content_slots = if content_rect.is_empty() {
+                0
+            } else {
+                self.pages.focus_count_at(active, state)
+            };
+            ctx.focus
+                .set_current(ctx.focus_cursor.saturating_add(content_slots));
+        }
 
         // 1. Dispatch to active page content (matches render focus slot order: content first, bottom bar last)
         let mut res = EventResult::Ignored;
@@ -833,20 +949,17 @@ where
             return res;
         }
 
-        let select_item = |state: &mut State, idx: usize, ctx: &mut EventCtx<'_>| -> EventResult<Msg> {
-            if let Some(f) = self.on_change_state {
-                f(state, idx);
-            }
-            ctx.changed = true;
-            EventResult::consumed_or_emit(self.on_change.map(|f| f(idx)))
-        };
-
         match ctx.handle_edit_nav(bar_focused, event) {
             EditNavAction::Handled => return EventResult::Consumed,
             EditNavAction::Adjust(delta) => {
                 let cur = (self.active_fn)(state).min(count.saturating_sub(1));
                 let next = (cur as i32 + i32::from(delta)).rem_euclid(count as i32) as usize;
-                return select_item(state, next, ctx);
+                self.pending_bar_focus = true;
+                if let Some(f) = self.on_change_state {
+                    f(state, next);
+                }
+                ctx.changed = true;
+                return EventResult::consumed_or_emit(self.on_change.map(|f| f(next)));
             }
             EditNavAction::Ignored => {}
         }
@@ -859,20 +972,41 @@ where
             let item_w = (inner.size.width / count as u32).max(1);
             let idx = (rel_x / item_w).min(count.saturating_sub(1) as u32) as usize;
             ctx.focus.set_current(bar_slot);
-            return select_item(state, idx, ctx);
+            self.pending_bar_focus = true;
+            if let Some(f) = self.on_change_state {
+                f(state, idx);
+            }
+            ctx.changed = true;
+            return EventResult::consumed_or_emit(self.on_change.map(|f| f(idx)));
         }
         EventResult::Ignored
     }
 
     fn tick(&mut self, dt_ms: u32) -> bool {
         let count = self.pages.count();
-        let mut active = false;
-        for i in 0..count {
-            if self.pages.tick_at(i, dt_ms) {
-                active = true;
-            }
+        if count == 0 {
+            return false;
         }
-        active
+        let idx = usize::from(self.last_active).min(count.saturating_sub(1));
+        self.pages.tick_at(idx, dt_ms)
+    }
+
+    fn tick_dirty(&mut self, dt_ms: u32, dirty: &mut DirtyRegion<8>) -> bool {
+        let count = self.pages.count();
+        if count == 0 {
+            return false;
+        }
+        let idx = usize::from(self.last_active).min(count.saturating_sub(1));
+        self.pages.tick_dirty_at(idx, dt_ms, dirty)
+    }
+
+    fn next_tick_in_ms(&self) -> Option<u32> {
+        let count = self.pages.count();
+        if count == 0 {
+            return None;
+        }
+        let idx = usize::from(self.last_active).min(count.saturating_sub(1));
+        self.pages.next_tick_at(idx)
     }
 
     fn render_overlay<R: Renderer>(
@@ -885,7 +1019,7 @@ where
         if count == 0 {
             return Ok(());
         }
-        let inherited = ctx.inherited.inherit(&self.style);
+        let inherited = ctx.inherited.inherit(self.style.as_style());
         let bar_font = inherited.inherit(&self.bar_style).font;
         let (content_rect, _) = self.split_rects(rect, self.pages.has_icons(), bar_font, ctx.fonts);
         let active = (self.active_fn)(state).min(count.saturating_sub(1));
@@ -903,7 +1037,7 @@ where
         if count == 0 {
             return EventResult::Ignored;
         }
-        let inherited = ctx.inherited.inherit(&self.style);
+        let inherited = ctx.inherited.inherit(self.style.as_style());
         let bar_font = inherited.inherit(&self.bar_style).font;
         let (content_rect, _) = self.split_rects(rect, self.pages.has_icons(), bar_font, ctx.fonts);
         let active = (self.active_fn)(state).min(count.saturating_sub(1));

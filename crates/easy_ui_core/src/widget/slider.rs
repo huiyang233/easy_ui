@@ -78,14 +78,18 @@ impl<State, Msg, S: StyleRef> Slider<State, Msg, S> {
         let content = rect.inset(self.style.as_style().padding);
         let left = content.left().saturating_add(9);
         let right = content.right().saturating_sub(9);
-        let span = right.saturating_sub(left).max(1);
-        let rel = x.saturating_sub(left).clamp(0, span);
-        let range = i64::from(self.max).saturating_sub(i64::from(self.min));
-        if range <= 0 {
+        let span = right.saturating_sub(left).max(1) as u32;
+        let rel = x.saturating_sub(left).clamp(0, span as i32) as u32;
+        if self.max <= self.min {
             return self.min;
         }
-        let val = i64::from(self.min) + (range * i64::from(rel) + i64::from(span) / 2) / i64::from(span);
-        val.clamp(i64::from(self.min), i64::from(self.max)) as i32
+        let range = self.max.abs_diff(self.min);
+        let offset = if range <= u32::MAX / span.max(1) {
+            (range * rel + span / 2) / span
+        } else {
+            (range / span) * rel + ((range % span) * rel + span / 2) / span
+        };
+        self.min.wrapping_add_unsigned(offset).clamp(self.min, self.max)
     }
 }
 
@@ -146,10 +150,15 @@ impl<State, Msg, S: StyleRef> Widget<State, Msg> for Slider<State, Msg, S> {
             None,
         )?;
 
-        // Compute filled width ratio
+        // Compute filled width ratio (pure 32-bit math)
         let val = (self.value_fn)(state).clamp(self.min, self.max);
-        let range = (i64::from(self.max) - i64::from(self.min)).max(1);
-        let fill_w = (((i64::from(val) - i64::from(self.min)) * i64::from(track_w)) / range) as u32;
+        let range = self.max.abs_diff(self.min).max(1);
+        let delta = val.abs_diff(self.min);
+        let fill_w = if delta <= u32::MAX / track_w.max(1) {
+            (delta * track_w) / range
+        } else {
+            (delta / range) * track_w + ((delta % range) * track_w) / range
+        };
 
         if fill_w > 0 {
             let active_rect = Rect::new(track_left, cy.saturating_sub(3), fill_w, track_h);

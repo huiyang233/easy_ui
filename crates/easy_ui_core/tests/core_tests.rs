@@ -1215,7 +1215,7 @@ fn test_dirty_region_merging_and_app_render_dirty() {
     dr.mark_rect(Rect::new(10, 10, 20, 20));
     dr.mark_rect(Rect::new(25, 15, 20, 20)); // Intersects the first rect; should merge automatically
     assert_eq!(dr.resolve(Size::new(200, 200)).len(), 1);
-    assert_eq!(dr.as_slice().first().copied(), Some(Rect::new(10, 10, 35, 25)));
+    assert_eq!(dr.get(0), Some(Rect::new(10, 10, 35, 25)));
 
     // Disjoint non-adjacent regions remain separate
     dr.mark_rect(Rect::new(100, 100, 30, 20));
@@ -2329,4 +2329,991 @@ fn test_carousel_infinite_loop_and_global_key_hold_repeat() {
     );
     let _ = focus_app.tick_gestures(&mut (), 500);
     assert_eq!(focus_app.handle_event(&mut (), UiEvent::Nav(NavEvent::Confirm)), Some(Msg::Btn(3)));
+}
+
+#[test]
+fn test_euf2_compact_format_zero_ram_ascii_and_font_table() {
+    // Verify EufFont no longer carries the 190B RAM ASCII table
+    assert!(core::mem::size_of::<EufFont<'_>>() <= 48);
+
+    // Build an EUF2 binary containing full contiguous printable ASCII (0x20..=0x7E) + '中' (0x4E2D)
+    let mut euf2 = Vec::new();
+    let count = 95u32 + 1;
+    euf2.extend_from_slice(b"EUF2");
+    euf2.extend_from_slice(&14u16.to_le_bytes()); // line_height
+    euf2.extend_from_slice(&count.to_le_bytes()); // glyph_count
+    euf2.extend_from_slice(&0u16.to_le_bytes()); // reserved (EUF_HEADER_SIZE = 12)
+
+    let push_v2 = |out: &mut Vec<u8>, cp: u32, w: u8, h: u8, adv: u8, xoff: i8, yoff: i8, off: u32| {
+        out.extend_from_slice(&cp.to_le_bytes());
+        out.push(w);
+        out.push(h);
+        out.push(adv);
+        out.push(xoff as u8);
+        out.push(yoff as u8);
+        out.push((off & 0xFF) as u8);
+        out.push(((off >> 8) & 0xFF) as u8);
+        out.push(((off >> 16) & 0xFF) as u8);
+    };
+    for cp in 0x20u32..=0x7Eu32 {
+        let adv = if cp == 'A' as u32 { 8 } else if cp == 'B' as u32 { 9 } else { 7 };
+        push_v2(&mut euf2, cp, 2, 2, adv, 0, 0, (cp - 0x20) * 2);
+    }
+    push_v2(&mut euf2, 0x4E2D, 2, 2, 14, 0, 0, 95 * 2);
+    euf2.resize(euf2.len() + (count as usize) * 2, 0xFF);
+
+    let parsed = EufFont::parse(&euf2);
+    assert!(parsed.is_ok());
+    if let Ok(font) = parsed {
+        assert!(font.is_v2());
+        assert_eq!(font.glyph_count(), count as usize);
+        assert_eq!(font.glyph('A').map(|g| g.advance_x), Some(8));
+        assert_eq!(font.glyph('B').map(|g| g.advance_x), Some(9));
+        assert_eq!(font.glyph('中').map(|g| g.advance_x), Some(14));
+        assert!(font.glyph('€').is_none());
+
+        // EufFontTable<4> maps SMALL / MEDIUM / LARGE / XLARGE
+        let table = EufFontTable::new([font, font, font, font]);
+        assert_eq!(table.line_height(FontId::LARGE), 14);
+        assert_eq!(table.line_height(FontId::XLARGE), 14);
+        assert_eq!(table.advance_x(FontId::XLARGE, 'A'), Some(8));
+        assert_eq!(table.advance_x(FontId::LARGE, '中'), Some(14));
+    }
+}
+
+#[test]
+fn test_text_buf_zero_fmt_helpers_and_format_label() {
+    let mut buf = TextBuf::<32>::new();
+    assert!(buf.push_str("T="));
+    assert!(buf.push_fixed(-5, 2)); // "-0.05"
+    assert!(buf.push_str(" H="));
+    assert!(buf.push_u32_padded(7, 2, b'0')); // "07"
+    assert!(buf.push_str(" 0x"));
+    assert!(buf.push_hex_u32(0x1A2B, true)); // "1A2B"
+    assert_eq!(buf.as_str(), "T=-0.05 H=07 0x1A2B");
+
+    struct Sensor {
+        temp_deci: i32,
+    }
+    let state = Sensor { temp_deci: 245 };
+    let root = FormatLabel::<Sensor, 24>::new(|s, b| {
+        let _ = b.push_str("Temp: ");
+        let _ = b.push_fixed(s.temp_deci, 1);
+        let _ = b.push_str(" C");
+    });
+    let mut app = App::new(root, Theme::dark());
+    let mut renderer = MockRenderer::new(160, 40);
+    assert!(app.render::<Sensor, (), _>(&state, &mut renderer).is_ok());
+    assert!(renderer.pixel_draws > 0);
+}
+
+#[test]
+fn test_low_power_next_tick_and_localized_tick_dirty() {
+    struct State {
+        on: bool,
+        toasts: ToastManager<2>,
+    }
+    let mut state = State {
+        on: false,
+        toasts: ToastManager::new(ToastPolicy::default()),
+    };
+    let ui = ToastOverlay::new(
+        Column::new().padding(Edges::all(8)).gap(8.px()).children((
+            Switch::new(|s: &State| s.on)
+                .label("Power")
+                .on_toggle_state(|s, v| s.on = v),
+            Label::new("Static"),
+        )),
+        |s: &State| &s.toasts,
+    );
+    let mut app = App::new(ui, Theme::dark());
+    let mut renderer = MockRenderer::new(200, 120);
+
+    // Dirty initial frame -> immediate wakeup (Some(0))
+    assert_eq!(app.next_tick_in_ms::<State, ()>(), Some(0));
+    assert!(app.render::<State, (), _>(&state, &mut renderer).is_ok());
+    // Idle after first render -> deep sleep (None)
+    assert_eq!(app.next_tick_in_ms::<State, ()>(), None);
+
+    // Toggle switch -> triggers localized animation
+    state.on = true;
+    app.mark_dirty();
+    assert!(app.render::<State, (), _>(&state, &mut renderer).is_ok());
+    assert!(matches!(app.next_tick_in_ms::<State, ()>(), Some(1..=16)));
+
+    // Tick animation: dirty region must be a localized rect (NOT full screen!)
+    assert!(app.tick::<State, ()>(16));
+    assert!(app.is_dirty());
+    assert!(!app.dirty_region().is_full());
+    assert_eq!(app.dirty_region().len(), 1);
+
+    // Settle switch animation -> returns to None
+    for _ in 0..30 {
+        let _ = app.tick::<State, ()>(16);
+    }
+    assert!(app.render::<State, (), _>(&state, &mut renderer).is_ok());
+    assert_eq!(app.next_tick_in_ms::<State, ()>(), None);
+
+    // Toast scheduling: active toast reports finite wakeup timer
+    state.toasts.push("Saved", ToastLevel::Info, 2000);
+    assert!(state.toasts.next_tick_in_ms().is_some());
+}
+
+#[test]
+fn test_horizontal_row_scroll_fling_and_event_result() {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Msg {
+        Tap,
+    }
+    let row = Row::new()
+        .size(100.px(), 40.px())
+        .overflow(Overflow::Auto(Axis::Horizontal))
+        .gap(8.px())
+        .children((
+            Button::new("Item 1").size(80.px(), 32.px()).on_click(Msg::Tap),
+            Button::new("Item 2").size(80.px(), 32.px()),
+            Button::new("Item 3").size(80.px(), 32.px()),
+        ));
+    let mut app = App::new(row, Theme::dark());
+    let mut renderer = MockRenderer::new(100, 40);
+    assert!(app.render(&(), &mut renderer).is_ok());
+
+    // handle_event_result distinguishes Emit, Consumed, and Ignored
+    assert_eq!(
+        app.handle_event_result(&mut (), UiEvent::Pointer(PointerEvent::Click(Point::new(10, 10)))),
+        EventResult::Emit(Msg::Tap)
+    );
+    assert_eq!(
+        app.handle_event_result(&mut (), UiEvent::Pointer(PointerEvent::Click(Point::new(99, 39)))),
+        EventResult::Ignored
+    );
+
+    // Horizontal drag + fling release triggers inertial coasting ticks
+    assert_eq!(
+        app.handle_event_result(
+            &mut (),
+            UiEvent::Pointer(PointerEvent::DragStart {
+                start: Point::new(80, 15),
+                current: Point::new(80, 15),
+            })
+        ),
+        EventResult::Consumed
+    );
+    assert_eq!(
+        app.handle_event_result(
+            &mut (),
+            UiEvent::Pointer(PointerEvent::DragMove {
+                start: Point::new(80, 15),
+                current: Point::new(40, 15),
+                delta: Point::new(-40, 0),
+            })
+        ),
+        EventResult::Consumed
+    );
+    let _ = app.handle_event_result(
+        &mut (),
+        UiEvent::Pointer(PointerEvent::DragEnd {
+            start: Point::new(80, 15),
+            end: Point::new(40, 15),
+            total_delta: Point::new(-40, 0),
+        }),
+    );
+    // Inertial fling should keep scrolling over subsequent ticks
+    assert!(app.tick::<(), Msg>(16));
+}
+
+#[test]
+fn test_phase6_stack_grid_spinbox_roller_rotation_calibration() {
+    struct HmiState {
+        temp_deci: i32,
+        mode: usize,
+        badge_clicks: u32,
+        cell_clicks: u32,
+    }
+    const MODES: &[&str] = &["Off", "Eco", "Auto", "Boost"];
+
+    let mut state = HmiState {
+        temp_deci: 225,
+        mode: 1,
+        badge_clicks: 0,
+        cell_clicks: 0,
+    };
+
+    let ui = Column::new().padding(Edges::all(4)).gap(4.px()).children((
+        Stack::new().size(200.px(), 36.px()).children((
+            Container::empty().bg(ColorToken::Surface),
+            Button::new("Badge")
+                .absolute_anchored(Anchor::TopRight, 2, 2)
+                .size(60.px(), 28.px())
+                .on_click_state(|s: &mut HmiState| s.badge_clicks += 1),
+        )),
+        Grid::new(2).gap(4.px()).cell_height(28.px()).children((
+            Button::new("C0").on_click_state(|s: &mut HmiState| s.cell_clicks += 1),
+            Button::new("C1").on_click_state(|s: &mut HmiState| s.cell_clicks += 10),
+        )),
+        SpinBox::new(|s: &HmiState| s.temp_deci, 100, 300)
+            .step(5)
+            .decimals(1)
+            .unit(" C")
+            .on_change_state(|s, v| s.temp_deci = v),
+        Roller::new(MODES, |s: &HmiState| s.mode)
+            .visible_rows(3)
+            .wrap_around(true)
+            .on_change_state(|s, idx| s.mode = idx),
+    ));
+
+    let mut app = App::new(ui, Theme::dark());
+    let mut renderer = MockRenderer::new(240, 240);
+    assert!(app.render::<HmiState, (), _>(&state, &mut renderer).is_ok());
+
+    // Click top-right badge inside Stack
+    let _ = app.handle_event::<HmiState, ()>(
+        &mut state,
+        UiEvent::Pointer(PointerEvent::Click(Point::new(180, 16))),
+    );
+    assert_eq!(state.badge_clicks, 1);
+
+    // Click cell 0 and cell 1 inside Grid (y around 44..72)
+    let _ = app.handle_event::<HmiState, ()>(
+        &mut state,
+        UiEvent::Pointer(PointerEvent::Click(Point::new(20, 56))),
+    );
+    let _ = app.handle_event::<HmiState, ()>(
+        &mut state,
+        UiEvent::Pointer(PointerEvent::Click(Point::new(160, 56))),
+    );
+    assert_eq!(state.cell_clicks, 11);
+
+    // Move focus from slot 0 (Badge) -> 1 (C0) -> 2 (C1) -> 3 (SpinBox) via NavEvent::Next and edit with encoder
+    for _ in 0..3 {
+        let _ = app.handle_event::<HmiState, ()>(&mut state, UiEvent::Nav(NavEvent::Next));
+    }
+    let _ = app.handle_event::<HmiState, ()>(&mut state, UiEvent::Nav(NavEvent::Confirm));
+    let _ = app.handle_event::<HmiState, ()>(&mut state, UiEvent::Nav(NavEvent::Next));
+    assert_eq!(state.temp_deci, 230);
+    let _ = app.handle_event::<HmiState, ()>(&mut state, UiEvent::Nav(NavEvent::Back));
+
+    // Move focus to Roller (slot 4) via NavEvent::Next and wrap backward from 1 -> 0 -> 3
+    let _ = app.handle_event::<HmiState, ()>(&mut state, UiEvent::Nav(NavEvent::Next));
+    let _ = app.handle_event::<HmiState, ()>(&mut state, UiEvent::Nav(NavEvent::Confirm));
+    let _ = app.handle_event::<HmiState, ()>(&mut state, UiEvent::Nav(NavEvent::Prev));
+    assert_eq!(state.mode, 0);
+    let _ = app.handle_event::<HmiState, ()>(&mut state, UiEvent::Nav(NavEvent::Prev));
+    assert_eq!(state.mode, 3);
+    assert!(app.render::<HmiState, (), _>(&state, &mut renderer).is_ok());
+    assert!(app.tick::<HmiState, ()>(16));
+
+    // Verify Rotation round-trip across all 4 orientations + RotatedRenderer
+    let phys = Size::new(240, 320);
+    for rot in [Rotation::Deg0, Rotation::Deg90, Rotation::Deg180, Rotation::Deg270] {
+        let p = Point::new(17, 43);
+        let mapped = rot.logical_to_physical(p, phys);
+        assert_eq!(rot.physical_to_logical(mapped, phys), p);
+        let r = Rect::new(10, 20, 30, 40);
+        let mr = rot.logical_rect_to_physical(r, phys);
+        assert_eq!(rot.physical_rect_to_logical(mr, phys), r);
+    }
+    let mut base = MockRenderer::new(240, 320);
+    let mut rot_r = RotatedRenderer::new(&mut base, Rotation::Deg90);
+    assert_eq!(rot_r.viewport(), Size::new(320, 240));
+    assert!(rot_r.fill_rect(Rect::new(0, 0, 10, 20), Color::WHITE).is_ok());
+
+    // Verify TouchCalibration (2-point bounds + swap_xy & 3-point affine)
+    let cal_swap = TouchCalibration::from_raw_bounds(200, 3800, 300, 3900, 240, 320, true);
+    assert_eq!(cal_swap.apply(Point::new(200, 300)), Point::new(0, 0));
+    assert_eq!(cal_swap.apply(Point::new(3800, 3900)), Point::new(240, 320));
+
+    let cal3 = TouchCalibration::from_three_points(
+        [Point::new(100, 100), Point::new(3900, 100), Point::new(100, 3900)],
+        [Point::new(20, 20), Point::new(220, 20), Point::new(20, 300)],
+    );
+    assert!(cal3.is_some());
+    if let Some(c) = cal3 {
+        let p = c.apply(Point::new(2000, 2000));
+        assert!((p.x - 120).abs() <= 1);
+        assert!((p.y - 160).abs() <= 1);
+    }
+    assert!(
+        TouchCalibration::from_three_points(
+            [Point::new(0, 0), Point::new(10, 10), Point::new(20, 20)],
+            [Point::new(0, 0), Point::new(10, 10), Point::new(20, 20)],
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn test_translucent_color_alpha_in_shapes_and_clipped_renderer() {
+    use easy_ui_core::render::ClippedRenderer;
+
+    struct Canvas32 {
+        pixels: [Color; 32 * 32],
+    }
+
+    impl Canvas32 {
+        fn new(bg: Color) -> Self {
+            Self {
+                pixels: [bg; 32 * 32],
+            }
+        }
+        fn get(&self, x: i32, y: i32) -> Color {
+            self.pixels
+                .get((y as usize) * 32 + (x as usize))
+                .copied()
+                .unwrap_or(Color::BLACK)
+        }
+    }
+
+    impl Renderer for Canvas32 {
+        type Error = core::convert::Infallible;
+        fn viewport(&self) -> Size {
+            Size::new(32, 32)
+        }
+        fn draw_pixel(&mut self, pos: Point, color: Color) -> Result<(), Self::Error> {
+            if pos.x >= 0
+                && pos.y >= 0
+                && pos.x < 32
+                && pos.y < 32
+                && let Some(slot) = self.pixels.get_mut((pos.y as usize) * 32 + (pos.x as usize))
+            {
+                *slot = Color::rgb(color.r, color.g, color.b);
+            }
+            Ok(())
+        }
+        fn blend_pixel(&mut self, pos: Point, color: Color, alpha: u8) -> Result<(), Self::Error> {
+            if pos.x >= 0
+                && pos.y >= 0
+                && pos.x < 32
+                && pos.y < 32
+                && let Some(slot) = self.pixels.get_mut((pos.y as usize) * 32 + (pos.x as usize))
+            {
+                *slot = Color::blend(*slot, color, alpha);
+            }
+            Ok(())
+        }
+        fn fill_rect(&mut self, rect: Rect, color: Color) -> Result<(), Self::Error> {
+            let clip = rect.intersect(Rect::new(0, 0, 32, 32));
+            for y in clip.top()..clip.bottom() {
+                for x in clip.left()..clip.right() {
+                    self.draw_pixel(Point::new(x, y), color)?;
+                }
+            }
+            Ok(())
+        }
+    }
+
+    let bg = Color::rgb(15, 23, 42);
+    let mut canvas = Canvas32::new(bg);
+
+    // 1. ClippedRenderer must blend translucent Color::rgba(..., a < 255) instead of painting opaque solid RGB
+    {
+        let mut clipped = ClippedRenderer::<_, 8>::new(&mut canvas);
+        let Ok(()) = clipped.draw_rounded_rect(
+            Rect::new(2, 2, 28, 28),
+            6,
+            Some(Color::rgba(34, 197, 94, 36)),
+            Some((1, Color::rgb(34, 197, 94))),
+        );
+        // Fully transparent fill must not overwrite pixels
+        let Ok(()) = clipped.fill_rect(Rect::new(10, 10, 8, 8), Color::TRANSPARENT);
+    }
+
+    let center = canvas.get(16, 16);
+    let expected_center = Color::blend(bg, Color::rgb(34, 197, 94), 36);
+    assert_eq!(center, expected_center);
+    assert_ne!(center, Color::rgb(34, 197, 94));
+    assert_ne!(center, bg);
+
+    // Opaque border pixel on top straight edge must remain crisp opaque green
+    assert_eq!(canvas.get(16, 2), Color::rgb(34, 197, 94));
+
+    // 2. Translucent circle must also alpha-blend interior pixels
+    let mut canvas2 = Canvas32::new(bg);
+    {
+        let mut clipped = ClippedRenderer::<_, 8>::new(&mut canvas2);
+        let Ok(()) = clipped.draw_circle(
+            Point::new(16, 16),
+            10,
+            Some(Color::rgba(59, 130, 246, 64)),
+            None,
+        );
+    }
+    let circle_center = canvas2.get(16, 16);
+    assert_eq!(circle_center, Color::blend(bg, Color::rgb(59, 130, 246), 64));
+}
+
+#[test]
+fn test_bottom_nav_view_encoder_switch_across_variable_focus_pages_and_deadlock_failsafe() {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum NavMsg {
+        SwitchPage(usize),
+        PageBtn(u8),
+        HeaderBtn,
+    }
+
+    struct State {
+        page: usize,
+        header_clicks: u32,
+        page_clicks: u32,
+    }
+    let mut state = State {
+        page: 0,
+        header_clicks: 0,
+        page_clicks: 0,
+    };
+
+    // 2 header buttons + BottomNavView with pages containing 1, 5, and 2 focusable buttons
+    let root = Column::new().children((
+        Button::new("H0").on_click(NavMsg::HeaderBtn),
+        Button::new("H1").on_click(NavMsg::HeaderBtn),
+        BottomNavView::new(|s: &State| s.page)
+            .flex(1)
+            .on_change(NavMsg::SwitchPage)
+            .item("P0", None, Button::new("P0_0").on_click(NavMsg::PageBtn(0)))
+            .item(
+                "P1",
+                None,
+                Column::new().children((
+                    Button::new("P1_0").on_click(NavMsg::PageBtn(1)),
+                    Button::new("P1_1").on_click(NavMsg::PageBtn(2)),
+                    Button::new("P1_2").on_click(NavMsg::PageBtn(3)),
+                    Button::new("P1_3").on_click(NavMsg::PageBtn(4)),
+                    Button::new("P1_4").on_click(NavMsg::PageBtn(5)),
+                )),
+            )
+            .item(
+                "P2",
+                None,
+                Column::new().children((
+                    Button::new("P2_0").on_click(NavMsg::PageBtn(6)),
+                    Button::new("P2_1").on_click(NavMsg::PageBtn(7)),
+                )),
+            ),
+    ));
+
+    let mut app = App::new(root, Theme::dark());
+    let mut renderer = MockRenderer::new(320, 240);
+    let mapper = DefaultInputMapper;
+
+    let enc_next = RawInput::Encoder {
+        delta: 1,
+        pressed: false,
+    };
+    let enc_confirm = RawInput::Encoder {
+        delta: 0,
+        pressed: true,
+    };
+
+    // Initial render on Page 0: slots = H0(0), H1(1), P0_0(2), BottomBar(3)
+    assert!(app.render(&state, &mut renderer).is_ok());
+
+    // Move focus to BottomBar (slot 3) and enter edit mode
+    app.set_focus(3);
+    assert!(app.render(&state, &mut renderer).is_ok());
+    assert_eq!(app.handle_raw_input(&mut state, enc_confirm, &mapper), None);
+    assert!(app.focus().is_editing());
+
+    // Rotate +1: Page 0 (1 slot -> bar=3) => Page 1 (5 slots -> bar=7)
+    let msg = app.handle_raw_input(&mut state, enc_next, &mapper);
+    assert_eq!(msg, Some(NavMsg::SwitchPage(1)));
+    state.page = 1;
+    assert!(app.render(&state, &mut renderer).is_ok());
+    assert!(app.focus().is_editing());
+    assert_eq!(app.focus_index(), 7);
+
+    // Rotate +1 again WITHOUT leaving edit mode: Page 1 (bar=7) => Page 2 (2 slots -> bar=4)
+    let msg = app.handle_raw_input(&mut state, enc_next, &mapper);
+    assert_eq!(msg, Some(NavMsg::SwitchPage(2)));
+    state.page = 2;
+    assert!(app.render(&state, &mut renderer).is_ok());
+    assert!(app.focus().is_editing());
+    assert_eq!(app.focus_index(), 4);
+
+    // Press Confirm to exit edit mode cleanly (must NOT click any page or header button!)
+    assert_eq!(app.handle_raw_input(&mut state, enc_confirm, &mapper), None);
+    assert!(!app.focus().is_editing());
+    assert_eq!(state.header_clicks, 0);
+    assert_eq!(state.page_clicks, 0);
+
+    // Global anti-deadlock failsafe: if a dynamic route swap leaves a non-editable Button focused
+    // while edit mode is still active, turning the encoder auto-exits edit mode instead of stalling.
+    struct SwapState {
+        page: usize,
+        val: i32,
+    }
+    let mut swap_state = SwapState { page: 0, val: 50 };
+    let swap_root = Router::with_depth(|s: &SwapState| (s.page, 1))
+        .page(0, Slider::<SwapState, ()>::new(|s| s.val, 0, 100))
+        .page(
+            1,
+            Column::new().children((
+                Button::<SwapState, ()>::new("OnlyBtn0"),
+                Button::<SwapState, ()>::new("OnlyBtn1"),
+            )),
+        );
+    let mut swap_app = App::new(swap_root, Theme::dark());
+    assert!(swap_app.render(&swap_state, &mut renderer).is_ok());
+    // Enter Slider edit mode
+    let _ = swap_app.handle_event(&mut swap_state, UiEvent::Nav(NavEvent::Confirm));
+    assert!(swap_app.focus().is_editing());
+    // Swap route externally to Button-only page while editing is still active
+    swap_state.page = 1;
+    assert!(swap_app.render(&swap_state, &mut renderer).is_ok());
+    // Turning encoder (Prev/Next -> Adjust) must auto-exit edit mode and advance focus instead of stalling!
+    let res = swap_app.handle_event_result(&mut swap_state, UiEvent::Nav(NavEvent::Next));
+    assert_eq!(res, EventResult::Consumed);
+    assert!(!swap_app.focus().is_editing());
+    assert_eq!(swap_app.focus_index(), 1);
+}
+
+#[test]
+fn test_focus_id_programmatic_control_and_dynamic_reanchoring() {
+    use core::mem::size_of;
+
+    assert_eq!(size_of::<Option<FocusId>>(), 2);
+
+    const ID_TARGET: FocusId = FocusId::const_id(42);
+    const ID_LAST: FocusId = FocusId::const_id(99);
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Msg {
+        Extra,
+        Target,
+        Last,
+    }
+
+    struct DynState {
+        show_extra: bool,
+    }
+
+    // Dynamic section toggled via Router so slot indices shift dynamically above ID_TARGET
+    let top_slot = Router::with_depth(|s: &DynState| (usize::from(s.show_extra), 1))
+        .page(0, Label::new("Hidden"))
+        .page(1, Button::new("Extra").on_click(Msg::Extra));
+
+    let root = Column::new().children((
+        top_slot,
+        Button::new("Target")
+            .on_click(Msg::Target)
+            .with_focus_id(ID_TARGET),
+        Button::new("Last")
+            .on_click(Msg::Last)
+            .with_focus_id(ID_LAST),
+    ));
+
+    let mut state = DynState { show_extra: false };
+    let mut app = App::new(root, Theme::dark());
+    let mut renderer = MockRenderer::new(240, 160);
+
+    // Programmatically jump focus to ID_LAST before first render
+    app.focus_by_id(ID_LAST);
+    assert!(app.render(&state, &mut renderer).is_ok());
+    assert_eq!(app.focus_index(), 1);
+    assert_eq!(
+        app.handle_event(&mut state, UiEvent::Nav(NavEvent::Confirm)),
+        Some(Msg::Last)
+    );
+
+    // Jump to ID_TARGET (currently slot 0)
+    app.focus_by_id(ID_TARGET);
+    assert!(app.render(&state, &mut renderer).is_ok());
+    assert_eq!(app.focus_index(), 0);
+    assert_eq!(app.focus().active_focus_id(), Some(ID_TARGET));
+
+    // Dynamically insert `Extra` button above ID_TARGET: ID_TARGET shifts from slot 0 -> slot 1,
+    // and WithFocusId automatically re-anchors focus so Confirm still triggers Target!
+    state.show_extra = true;
+    assert!(app.render(&state, &mut renderer).is_ok());
+    assert_eq!(app.focus_index(), 1);
+    assert_eq!(
+        app.handle_event(&mut state, UiEvent::Nav(NavEvent::Confirm)),
+        Some(Msg::Target)
+    );
+
+    // Explicit focus_prev / focus_next / set_focus APIs
+    app.focus_prev();
+    assert_eq!(app.focus_index(), 0);
+    assert_eq!(
+        app.handle_event(&mut state, UiEvent::Nav(NavEvent::Confirm)),
+        Some(Msg::Extra)
+    );
+    app.set_focus(2);
+    assert_eq!(app.focus_index(), 2);
+    assert_eq!(
+        app.handle_event(&mut state, UiEvent::Nav(NavEvent::Confirm)),
+        Some(Msg::Last)
+    );
+}
+
+#[test]
+fn test_modal_wrapping_rich_body_custom_and_focus_restoration() {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Msg {
+        Open,
+        Btn(u8),
+        ModalSwitch(bool),
+        Confirm,
+        Cancel,
+        CustomAction,
+    }
+
+    struct State {
+        open: bool,
+        modal_switch: bool,
+    }
+
+    const ID_OPEN_BTN: FocusId = FocusId::const_id(7);
+    const ICON_BYTES: [u8; 4] = [0xFF; 4];
+
+    // 1. Mode 2: Modal with rich .body(...) (Image + wrapped Label + interactive Switch) + FocusId restoration
+    let page = Column::new().children((
+        Button::new("B0").on_click(Msg::Btn(0)),
+        Button::new("B1").on_click(Msg::Btn(1)),
+        Button::new("OpenModal")
+            .on_click(Msg::Open)
+            .with_focus_id(ID_OPEN_BTN),
+        Button::new("B3").on_click(Msg::Btn(3)),
+    ));
+
+    let body = Column::new().gap(6.px()).children((
+        Image::new(ImageData::from_alpha8(2, 2, &ICON_BYTES)).size(16.px(), 16.px()),
+        Label::new("This is a long wrapped description inside a rich modal body layout.")
+            .wrap(),
+        Switch::new(|s: &State| s.modal_switch)
+            .label("Remember")
+            .on_toggle(Msg::ModalSwitch),
+    ));
+
+    let modal_ui = Modal::new(page, |s: &State| s.open)
+        .title("Rich Modal Title That Can Automatically Wrap")
+        .dialog_width(240.px())
+        .body(body)
+        .on_confirm(Msg::Confirm)
+        .on_cancel(Msg::Cancel);
+
+    let mut state = State {
+        open: false,
+        modal_switch: false,
+    };
+    let mut app = App::new(modal_ui, Theme::dark());
+    let mut renderer = MockRenderer::new(320, 240);
+
+    // Focus OpenModal (slot 2) and open modal
+    app.focus_by_id(ID_OPEN_BTN);
+    assert!(app.render(&state, &mut renderer).is_ok());
+    assert_eq!(app.focus_index(), 2);
+    assert_eq!(
+        app.handle_event(&mut state, UiEvent::Nav(NavEvent::Confirm)),
+        Some(Msg::Open)
+    );
+    state.open = true;
+    assert!(app.render(&state, &mut renderer).is_ok());
+
+    // Inside modal: slots = Switch(0), Cancel(1), Confirm(2); focus starts on Switch(0)
+    assert_eq!(app.focus_index(), 0);
+    assert_eq!(
+        app.handle_event(&mut state, UiEvent::Nav(NavEvent::Confirm)),
+        Some(Msg::ModalSwitch(true))
+    );
+    state.modal_switch = true;
+
+    // Next -> Cancel(1), Next -> Confirm(2), Confirm emits Msg::Confirm
+    let _ = app.handle_event(&mut state, UiEvent::Nav(NavEvent::Next));
+    let _ = app.handle_event(&mut state, UiEvent::Nav(NavEvent::Next));
+    assert_eq!(app.focus_index(), 2);
+    assert_eq!(
+        app.handle_event(&mut state, UiEvent::Nav(NavEvent::Confirm)),
+        Some(Msg::Confirm)
+    );
+
+    // Close modal -> focus MUST restore automatically to OpenModal (slot 2)!
+    state.open = false;
+    assert!(app.render(&state, &mut renderer).is_ok());
+    assert_eq!(app.focus_index(), 2);
+    assert_eq!(app.focus().active_focus_id(), Some(ID_OPEN_BTN));
+
+    // Re-open and dismiss with Back -> focus MUST also restore to slot 2!
+    state.open = true;
+    assert!(app.render(&state, &mut renderer).is_ok());
+    assert_eq!(
+        app.handle_event(&mut state, UiEvent::Nav(NavEvent::Back)),
+        Some(Msg::Cancel)
+    );
+    state.open = false;
+    assert!(app.render(&state, &mut renderer).is_ok());
+    assert_eq!(app.focus_index(), 2);
+
+    // 2. Mode 1 (wrapped message, no body, no FocusId) restores raw focus slot index
+    let mut open1 = false;
+    let plain_modal = Modal::new(
+        Column::new().children((
+            Button::new("P0").on_click(Msg::Btn(0)),
+            Button::new("P1").on_click(Msg::Btn(1)),
+            Button::new("P2").on_click(Msg::Btn(2)),
+        )),
+        |s: &bool| *s,
+    )
+    .message("Long multi-line message that wraps neatly across lines without overflowing dialog bounds.")
+    .on_cancel(Msg::Cancel);
+    let mut app1 = App::new(plain_modal, Theme::light());
+    app1.set_focus(2);
+    assert!(app1.render(&open1, &mut renderer).is_ok());
+    assert_eq!(app1.focus_index(), 2);
+    open1 = true;
+    assert!(app1.render(&open1, &mut renderer).is_ok());
+    assert_eq!(app1.focus_index(), 0);
+    open1 = false;
+    assert!(app1.render(&open1, &mut renderer).is_ok());
+    assert_eq!(app1.focus_index(), 2);
+
+    // 3. Mode 3: Modal::custom with full custom dialog widget + backdrop cancel + focus restore
+    let mut open3 = false;
+    let custom_card = Column::new()
+        .padding(Edges::all(12))
+        .bg(ColorToken::Surface)
+        .radius(8)
+        .children((
+            Label::new("Custom Dialog"),
+            Button::new("Do Custom").on_click(Msg::CustomAction),
+        ));
+    let custom_modal = Modal::custom(
+        Column::new().children((
+            Button::new("U0").on_click(Msg::Btn(0)),
+            Button::new("U1").on_click(Msg::Btn(1)),
+        )),
+        |s: &bool| *s,
+        custom_card,
+    )
+    .dialog_width(180.px())
+    .on_cancel(Msg::Cancel);
+    let mut app3 = App::new(custom_modal, Theme::dark());
+    app3.set_focus(1);
+    assert!(app3.render(&open3, &mut renderer).is_ok());
+    open3 = true;
+    assert!(app3.render(&open3, &mut renderer).is_ok());
+    assert_eq!(
+        app3.handle_event(&mut open3, UiEvent::Nav(NavEvent::Confirm)),
+        Some(Msg::CustomAction)
+    );
+    // Tapping top-left backdrop outside centered 180px dialog emits on_cancel
+    assert_eq!(
+        app3.handle_event(
+            &mut open3,
+            UiEvent::Pointer(PointerEvent::Click(Point::new(5, 5)))
+        ),
+        Some(Msg::Cancel)
+    );
+    open3 = false;
+    assert!(app3.render(&open3, &mut renderer).is_ok());
+    assert_eq!(app3.focus_index(), 1);
+}
+
+#[test]
+fn test_flex_zero_basis_shorthand_in_row_and_column() {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Msg {
+        Left,
+        Right,
+    }
+
+    // Two Columns inside a 300px Row using `.flex(1)` and `.flex(2)` without `.width(0.px())`:
+    // Left gets ~100px (x in 0..100), Right gets ~200px (x in 100..300)
+    let row = Row::new()
+        .size(300.px(), 60.px())
+        .cross_align(CrossAlign::Stretch)
+        .children((
+            Column::new()
+                .flex(1)
+                .cross_align(CrossAlign::Stretch)
+                .children((Button::new("L").flex(1).on_click(Msg::Left),)),
+            Column::new()
+                .flex(2)
+                .cross_align(CrossAlign::Stretch)
+                .children((Button::new("R").flex(1).on_click(Msg::Right),)),
+        ));
+
+    let mut app = App::new(row, Theme::dark());
+    let mut renderer = MockRenderer::new(300, 60);
+    assert!(app.render(&(), &mut renderer).is_ok());
+
+    // x=50 hits Left (0..100); x=150 hits Right (100..300)
+    assert_eq!(
+        app.handle_event(&mut (), UiEvent::Pointer(PointerEvent::Click(Point::new(50, 30)))),
+        Some(Msg::Left)
+    );
+    assert_eq!(
+        app.handle_event(&mut (), UiEvent::Pointer(PointerEvent::Click(Point::new(150, 30)))),
+        Some(Msg::Right)
+    );
+}
+
+#[test]
+fn test_encoder_button_long_press_fast_repeat_multistep_and_list_confirm_to_scroll() {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Msg {
+        ShortClick,
+        LongClick,
+        Slide(i32),
+        ListPick(usize),
+        AfterBtn,
+        ModalCancel,
+    }
+
+    struct State {
+        val: i32,
+        items: [&'static str; 6],
+        modal_open: bool,
+    }
+
+    let mut state = State {
+        val: 20,
+        items: ["R0", "R1", "R2", "R3", "R4", "R5"],
+        modal_open: false,
+    };
+
+    // Slot 0: Button(short + long), Slot 1: Slider(step=5), Slot 2: ListView(6 items, confirm_to_scroll=true => 1 slot!), Slot 3: AfterBtn
+    let content = Column::new().children((
+        Button::new("Action")
+            .on_click(Msg::ShortClick)
+            .on_long_press(Msg::LongClick),
+        Slider::new(|s: &State| s.val, 0, 100)
+            .step(5)
+            .on_change(Msg::Slide),
+        ListView::new(|s: &State| &s.items[..], |it: &&'static str| *it)
+            .confirm_to_scroll(true)
+            .on_select(Msg::ListPick),
+        Button::new("After").on_click(Msg::AfterBtn),
+    ));
+    let root = Modal::new(content, |s: &State| s.modal_open).on_cancel(Msg::ModalCancel);
+
+    let mut app = App::new(root, Theme::dark());
+    let mut renderer = MockRenderer::new(240, 240);
+    let mapper = DefaultInputMapper;
+    assert!(app.render(&state, &mut renderer).is_ok());
+
+    // 1. EncoderButton release-on-short fires ShortClick on Up (zero premature trigger on Down)
+    assert_eq!(
+        app.handle_raw_input(&mut state, RawInput::EncoderButton(KeyState::Down), &mapper),
+        None
+    );
+    assert_eq!(
+        app.handle_raw_input(&mut state, RawInput::EncoderButton(KeyState::Up), &mapper),
+        Some(Msg::ShortClick)
+    );
+
+    // 2. EncoderButton held >= 500ms fires LongClick without misfiring ShortClick on release!
+    assert_eq!(
+        app.handle_raw_input(&mut state, RawInput::EncoderButton(KeyState::Down), &mapper),
+        None
+    );
+    assert_eq!(app.tick_gestures(&mut state, 500), Some(Msg::LongClick));
+    assert_eq!(
+        app.handle_raw_input(&mut state, RawInput::EncoderButton(KeyState::Up), &mapper),
+        None
+    );
+
+    // 3. Move to Slider (slot 1), enter edit mode, spin physical encoder delta=+4 => +20 in one event!
+    let _ = app.handle_raw_input(
+        &mut state,
+        RawInput::Encoder {
+            delta: 1,
+            pressed: false,
+        },
+        &mapper,
+    );
+    assert_eq!(app.focus_index(), 1);
+    let _ = app.handle_raw_input(&mut state, RawInput::EncoderButton(KeyState::Down), &mapper);
+    let _ = app.handle_raw_input(&mut state, RawInput::EncoderButton(KeyState::Up), &mapper);
+    assert!(app.focus().is_editing());
+    assert_eq!(
+        app.handle_raw_input(
+            &mut state,
+            RawInput::Encoder {
+                delta: 4,
+                pressed: false,
+            },
+            &mapper,
+        ),
+        Some(Msg::Slide(40))
+    );
+    state.val = 40;
+
+    // 4. Key-hold 2-stage acceleration in edit mode: hold Down for 1200ms and verify Stage-2 accelerates
+    let _ = app.handle_raw_input(
+        &mut state,
+        RawInput::Key {
+            code: DefaultKey::Down,
+            state: KeyState::Down,
+        },
+        &mapper,
+    );
+    state.val = 45;
+    // Past initial delay (350ms) -> Stage 1 (120ms) -> past 1000ms -> Stage 2 (40ms)
+    let mut repeat_hits = 0u32;
+    for _ in 0..30 {
+        if let Some(Msg::Slide(v)) = app.tick_gestures(&mut state, 40) {
+            state.val = v;
+            repeat_hits += 1;
+        }
+    }
+    let _ = app.handle_raw_input(
+        &mut state,
+        RawInput::Key {
+            code: DefaultKey::Down,
+            state: KeyState::Up,
+        },
+        &mapper,
+    );
+    assert!(repeat_hits >= 9, "expected accelerated auto-repeat hits, got {repeat_hits}");
+
+    // 5. Long-press EncoderButton while editing Slider exits edit mode (LongConfirm = Back fallback!)
+    let _ = app.handle_raw_input(&mut state, RawInput::EncoderButton(KeyState::Down), &mapper);
+    let _ = app.tick_gestures(&mut state, 500);
+    let _ = app.handle_raw_input(&mut state, RawInput::EncoderButton(KeyState::Up), &mapper);
+    assert!(!app.focus().is_editing());
+
+    // 6. ListView with confirm_to_scroll(true) occupies 1 focus slot (slot 2):
+    //    Next moves from Slider(1) -> ListView(2) -> AfterBtn(3) in 2 steps instead of 7!
+    let _ = app.handle_raw_input(
+        &mut state,
+        RawInput::Encoder {
+            delta: 2,
+            pressed: false,
+        },
+        &mapper,
+    );
+    assert_eq!(app.focus_index(), 3);
+    assert_eq!(
+        app.handle_event(&mut state, UiEvent::Nav(NavEvent::Confirm)),
+        Some(Msg::AfterBtn)
+    );
+
+    // 7. Step back to ListView(2), Confirm enters edit mode, Adjust(+3) moves to row 3,
+    //    Confirm picks row 3, LongConfirm exits edit mode!
+    app.focus_prev();
+    assert_eq!(app.focus_index(), 2);
+    assert_eq!(app.handle_event(&mut state, UiEvent::Nav(NavEvent::Confirm)), None);
+    assert!(app.focus().is_editing());
+    let _ = app.handle_raw_input(
+        &mut state,
+        RawInput::Encoder {
+            delta: 3,
+            pressed: false,
+        },
+        &mapper,
+    );
+    assert_eq!(
+        app.handle_event(&mut state, UiEvent::Nav(NavEvent::Confirm)),
+        Some(Msg::ListPick(3))
+    );
+    let _ = app.handle_event(&mut state, UiEvent::Nav(NavEvent::LongConfirm));
+    assert!(!app.focus().is_editing());
+
+    // 8. LongConfirm inside Modal closes Modal via on_cancel!
+    state.modal_open = true;
+    assert!(app.render(&state, &mut renderer).is_ok());
+    assert_eq!(
+        app.handle_event(&mut state, UiEvent::Nav(NavEvent::LongConfirm)),
+        Some(Msg::ModalCancel)
+    );
 }

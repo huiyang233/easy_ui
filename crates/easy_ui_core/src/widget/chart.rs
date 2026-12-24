@@ -195,6 +195,7 @@ fn render_chart_series<R: Renderer>(
     };
 
     let area_col = Color::rgba(opts.line_color.r, opts.line_color.g, opts.line_color.b, 42);
+    let clip = ctx.renderer.raster_clip();
     let mut prev: Option<Point> = None;
     for (idx, &val) in samples.iter().enumerate() {
         let pt = sample_point(idx, val);
@@ -202,7 +203,9 @@ fn render_chart_series<R: Renderer>(
             if opts.fill_area && pt.x > p0.x {
                 let dx = pt.x - p0.x;
                 let dy = pt.y - p0.y;
-                for x in p0.x..pt.x {
+                let x_start = p0.x.max(clip.left());
+                let x_end = pt.x.min(clip.right());
+                for x in x_start..x_end {
                     let y = p0.y + ((x - p0.x) * dy) / dx;
                     let fill_h = content.bottom().saturating_sub(y).max(0) as u32;
                     if fill_h > 0 {

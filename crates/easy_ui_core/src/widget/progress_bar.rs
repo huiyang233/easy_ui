@@ -1,12 +1,33 @@
 //! `ProgressBar` widget (with smooth transition animation, customizable colors, and optional percentage text).
 
 use crate::anim::{Animated, Easing};
-use crate::geometry::{Point, Rect, Size};
+use crate::geometry::{CompactRect, Point, Rect, Size};
 use crate::layout::{LayoutCtx, RenderCtx};
-use crate::render::Renderer;
+use crate::render::{DirtyRegion, Renderer};
 use crate::style::{FontId, Style, StyleRef, Styled};
 use crate::theme::{ColorToken, ColorValue};
 use crate::widget::traits::Widget;
+
+/// Pure 32-bit ratio helper computing `min(val, max) * 1000 / max` (`0..=1000`, zero 64-bit division).
+#[inline]
+pub(crate) const fn ratio_permille_u16(val: u32, max: u32) -> u16 {
+    let m = if max == 0 { 1 } else { max };
+    let v = if val > m { m } else { val };
+    let permille = if v <= u32::MAX / 1000 {
+        (v * 1000) / m
+    } else {
+        let denom = m / 1000;
+        match v.checked_div(denom) {
+            Some(q) => q,
+            None => 1000,
+        }
+    };
+    if permille > 1000 {
+        1000
+    } else {
+        permille as u16
+    }
+}
 
 /// Horizontal progress bar widget (data-driven, with smooth interpolation animation and `.static_style(&'static Style)`).
 pub struct ProgressBar<State, S: StyleRef = Style> {
@@ -15,7 +36,8 @@ pub struct ProgressBar<State, S: StyleRef = Style> {
     show_percent: bool,
     bar_color: Option<ColorValue>,
     track_color: Option<ColorValue>,
-    anim_permille: Animated<u32>,
+    anim_permille: Animated<u16>,
+    last_rect: CompactRect,
     initialized: bool,
     style: S,
 }
@@ -31,6 +53,7 @@ impl<State> ProgressBar<State, Style> {
             bar_color: None,
             track_color: None,
             anim_permille: Animated::new(0, 200, Easing::EaseOutCubic),
+            last_rect: CompactRect::ZERO,
             initialized: false,
             style: Style::new(),
         }
@@ -48,6 +71,7 @@ impl<State, S: StyleRef> ProgressBar<State, S> {
             bar_color: self.bar_color,
             track_color: self.track_color,
             anim_permille: self.anim_permille,
+            last_rect: self.last_rect,
             initialized: self.initialized,
             style,
         }
@@ -116,13 +140,18 @@ impl<State, Msg, S: StyleRef> Widget<State, Msg> for ProgressBar<State, S> {
         ctx: &mut RenderCtx<'_, '_, R>,
     ) -> Result<(), R::Error> {
         let style = self.style.as_style();
+        self.last_rect = CompactRect::from_rect(rect);
         let val = (self.value_fn)(state).min(self.max);
-        let target = ((u64::from(val) * 1000) / u64::from(self.max.max(1))) as u32;
+        let target = ratio_permille_u16(val, self.max);
         if !self.initialized {
             self.anim_permille.snap(target);
             self.initialized = true;
         } else {
             self.anim_permille.animate_to(target);
+        }
+
+        if rect.intersect(ctx.renderer.raster_clip()).is_empty() {
+            return Ok(());
         }
 
         let content = rect.inset(style.padding);
@@ -155,7 +184,8 @@ impl<State, Msg, S: StyleRef> Widget<State, Msg> for ProgressBar<State, S> {
         ctx.renderer
             .draw_rounded_rect(track_rect, radius, Some(track_c), None)?;
 
-        let fill_w = ((u64::from(bar_w) * u64::from(self.anim_permille.current())) / 1000) as u32;
+        let cur_permille = u32::from(self.anim_permille.current());
+        let fill_w = bar_w.saturating_mul(cur_permille) / 1000;
         if fill_w > 0 {
             let fill_rect = Rect::new(track_rect.left(), track_rect.top(), fill_w, bar_h);
             ctx.renderer
@@ -163,7 +193,7 @@ impl<State, Msg, S: StyleRef> Widget<State, Msg> for ProgressBar<State, S> {
         }
 
         if self.show_percent {
-            let pct = (self.anim_permille.current() / 10).min(100);
+            let pct = (cur_permille / 10).min(100);
             let mut buf = [0u8; 8];
             let s = format_percent(pct, &mut buf);
             let ts = ctx.measure_text(s, FontId::SMALL);
@@ -184,6 +214,23 @@ impl<State, Msg, S: StyleRef> Widget<State, Msg> for ProgressBar<State, S> {
 
     fn tick(&mut self, dt_ms: u32) -> bool {
         self.anim_permille.tick(dt_ms)
+    }
+
+    fn tick_dirty(&mut self, dt_ms: u32, dirty: &mut DirtyRegion<8>) -> bool {
+        if self.anim_permille.tick(dt_ms) {
+            if self.last_rect.is_empty() {
+                dirty.mark_full();
+            } else {
+                dirty.mark_rect(self.last_rect.to_rect());
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn next_tick_in_ms(&self) -> Option<u32> {
+        self.anim_permille.next_tick_in_ms()
     }
 }
 

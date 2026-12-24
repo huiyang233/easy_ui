@@ -3,11 +3,10 @@
 use core::marker::PhantomData;
 
 use crate::geometry::{Point, Rect, Size};
-use crate::impl_styled;
 use crate::input::{EventResult, PointerEvent, UiEvent};
 use crate::layout::{EditNavAction, EventCtx, LayoutCtx, RenderCtx};
-use crate::render::{Renderer, render_box};
-use crate::style::{FontId, Style, Styled};
+use crate::render::{DirtyRegion, Renderer, render_box};
+use crate::style::{FontId, Style, StyleRef, Styled};
 use crate::theme::{ColorToken, ColorValue};
 use crate::widget::traits::Widget;
 
@@ -82,16 +81,16 @@ fn render_tab_bar_items<R: Renderer>(
     Ok(())
 }
 
-/// Standalone horizontal tab bar widget (pair freely with `Router` or `LazyRouter`).
-pub struct Tabs<'a, State, Msg> {
+/// Standalone horizontal tab bar widget (pair freely with `Router` or `LazyRouter`; supports `.static_style(&'static Style)`).
+pub struct Tabs<'a, State, Msg, S: StyleRef = Style> {
     labels: &'a [&'a str],
     active_fn: fn(&State) -> usize,
     on_change: Option<fn(usize) -> Msg>,
     on_change_state: Option<fn(&mut State, usize)>,
-    style: Style,
+    style: S,
 }
 
-impl<'a, State, Msg> Tabs<'a, State, Msg> {
+impl<'a, State, Msg> Tabs<'a, State, Msg, Style> {
     /// Creates a standalone tabs bar widget (borrows label slices with zero copies).
     #[must_use]
     pub const fn new(labels: &'a [&'a str], active_fn: fn(&State) -> usize) -> Self {
@@ -101,6 +100,20 @@ impl<'a, State, Msg> Tabs<'a, State, Msg> {
             on_change: None,
             on_change_state: None,
             style: default_tab_bar_style(),
+        }
+    }
+}
+
+impl<'a, State, Msg, S: StyleRef> Tabs<'a, State, Msg, S> {
+    /// Replaces the tab bar's style with a Flash-resident `&'static Style` pointer.
+    #[must_use]
+    pub fn static_style(self, style: &'static Style) -> Tabs<'a, State, Msg, &'static Style> {
+        Tabs {
+            labels: self.labels,
+            active_fn: self.active_fn,
+            on_change: self.on_change,
+            on_change_state: self.on_change_state,
+            style,
         }
     }
 
@@ -119,27 +132,38 @@ impl<'a, State, Msg> Tabs<'a, State, Msg> {
     }
 }
 
-impl_styled!(Tabs<'a, State, Msg>, style);
+impl<State, Msg> Styled for Tabs<'_, State, Msg, Style> {
+    #[inline]
+    fn style_mut(&mut self) -> &mut Style {
+        &mut self.style
+    }
 
-impl<State, Msg> Widget<State, Msg> for Tabs<'_, State, Msg> {
-    fn widget_style(&self) -> &Style {
+    #[inline]
+    fn style_ref(&self) -> &Style {
         &self.style
+    }
+}
+
+impl<State, Msg, S: StyleRef> Widget<State, Msg> for Tabs<'_, State, Msg, S> {
+    fn widget_style(&self) -> &Style {
+        self.style.as_style()
     }
 
     fn measure(&self, _state: &State, available: Size, ctx: &LayoutCtx<'_>) -> Size {
-        let inherited = ctx.inherited.inherit(&self.style);
-        let h = tab_bar_height(&self.style, inherited.font, ctx.fonts);
+        let style = self.style.as_style();
+        let inherited = ctx.inherited.inherit(style);
+        let h = tab_bar_height(style, inherited.font, ctx.fonts);
         Size::new(
-            self.style
+            style
                 .width
                 .resolve(available.width)
                 .unwrap_or(available.width),
-            self.style.height.resolve(available.height).unwrap_or(h),
+            style.height.resolve(available.height).unwrap_or(h),
         )
     }
 
     fn focus_count(&self, _state: &State) -> usize {
-        if self.style.disabled == Some(true) || self.labels.is_empty() {
+        if self.style.as_style().disabled == Some(true) || self.labels.is_empty() {
             0
         } else {
             1
@@ -152,12 +176,13 @@ impl<State, Msg> Widget<State, Msg> for Tabs<'_, State, Msg> {
         rect: Rect,
         ctx: &mut RenderCtx<'_, '_, R>,
     ) -> Result<(), R::Error> {
-        let inherited = ctx.inherited.inherit(&self.style);
+        let style = self.style.as_style();
+        let inherited = ctx.inherited.inherit(style);
         if !inherited.disabled && !self.labels.is_empty() {
             let _ = ctx.next_focus_slot(rect);
         }
 
-        let content = render_box(ctx.renderer, rect, &self.style, ctx.theme)?;
+        let content = render_box(ctx.renderer, rect, style, ctx.theme)?;
         let count = self.labels.len();
         if count == 0 || content.is_empty() {
             return Ok(());
@@ -210,7 +235,8 @@ impl<State, Msg> Widget<State, Msg> for Tabs<'_, State, Msg> {
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
     ) -> EventResult<Msg> {
-        let inherited = ctx.inherited.inherit(&self.style);
+        let style = self.style.as_style();
+        let inherited = ctx.inherited.inherit(style);
         if inherited.disabled || self.labels.is_empty() {
             return EventResult::Ignored;
         }
@@ -238,7 +264,7 @@ impl<State, Msg> Widget<State, Msg> for Tabs<'_, State, Msg> {
         if let UiEvent::Pointer(PointerEvent::Click(pos)) = event
             && rect.contains(pos)
         {
-            let content = rect.inset(self.style.padding);
+            let content = rect.inset(style.padding);
             let rel_x = pos.x.saturating_sub(content.left()).max(0) as u32;
             let tab_w = (content.size.width / count as u32).max(1);
             let idx = (rel_x / tab_w).min(count.saturating_sub(1) as u32) as usize;
@@ -288,6 +314,10 @@ pub trait TabList<State, Msg> {
     ) -> EventResult<Msg>;
     /// Advances animations on the content widget at `index`.
     fn tick_at(&mut self, index: usize, dt_ms: u32) -> bool;
+    /// Advances animations on the content widget at `index` with fine-grained dirty reporting.
+    fn tick_dirty_at(&mut self, index: usize, dt_ms: u32, dirty: &mut DirtyRegion<8>) -> bool;
+    /// Returns earliest wakeup delay on the tab page at `index`.
+    fn next_tick_at(&self, index: usize) -> Option<u32>;
     /// Renders overlays of the content widget at `index`.
     fn render_overlay_at<R: Renderer>(
         &mut self,
@@ -353,6 +383,14 @@ impl<State, Msg> TabList<State, Msg> for EmptyTabs {
 
     fn tick_at(&mut self, _index: usize, _dt_ms: u32) -> bool {
         false
+    }
+
+    fn tick_dirty_at(&mut self, _index: usize, _dt_ms: u32, _dirty: &mut DirtyRegion<8>) -> bool {
+        false
+    }
+
+    fn next_tick_at(&self, _index: usize) -> Option<u32> {
+        None
     }
 
     fn render_overlay_at<R: Renderer>(
@@ -453,6 +491,24 @@ where
         }
     }
 
+    fn tick_dirty_at(&mut self, index: usize, dt_ms: u32, dirty: &mut DirtyRegion<8>) -> bool {
+        let head_len = self.head.count();
+        if index == head_len {
+            self.widget.tick_dirty(dt_ms, dirty)
+        } else {
+            self.head.tick_dirty_at(index, dt_ms, dirty)
+        }
+    }
+
+    fn next_tick_at(&self, index: usize) -> Option<u32> {
+        let head_len = self.head.count();
+        if index == head_len {
+            self.widget.next_tick_in_ms()
+        } else {
+            self.head.next_tick_at(index)
+        }
+    }
+
     fn render_overlay_at<R: Renderer>(
         &mut self,
         index: usize,
@@ -486,22 +542,23 @@ where
     }
 }
 
-/// All-in-one tabbed container pairing each tab label directly with its content widget.
+/// All-in-one tabbed container pairing each tab label directly with its content widget (supports `.static_style(&'static Style)`).
 ///
 /// Use `TabView` for lightweight self-contained tabbed panels, or use standalone [`Tabs`]
 /// paired with `Router` / `LazyRouter` when you need custom layout placement or lazy RAM reuse.
-pub struct TabView<State, Msg, Pages = EmptyTabs> {
+pub struct TabView<State, Msg, Pages = EmptyTabs, S: StyleRef = Style> {
     active_fn: fn(&State) -> usize,
     on_change: Option<fn(usize) -> Msg>,
     on_change_state: Option<fn(&mut State, usize)>,
     bar_style: Style,
     gap: u16,
     pages: Pages,
-    style: Style,
+    last_active: u8,
+    style: S,
     _marker: PhantomData<(State, Msg)>,
 }
 
-impl<State, Msg> TabView<State, Msg, EmptyTabs> {
+impl<State, Msg> TabView<State, Msg, EmptyTabs, Style> {
     /// Creates an empty `TabView`; append tabs via `.tab("Label", widget)`.
     #[must_use]
     pub const fn new(active_fn: fn(&State) -> usize) -> Self {
@@ -512,16 +569,40 @@ impl<State, Msg> TabView<State, Msg, EmptyTabs> {
             bar_style: default_tab_bar_style(),
             gap: 8,
             pages: EmptyTabs,
+            last_active: 0,
             style: Style::new(),
             _marker: PhantomData,
         }
     }
 }
 
-impl<State, Msg, Pages> TabView<State, Msg, Pages> {
+impl<State, Msg, Pages, S: StyleRef> TabView<State, Msg, Pages, S> {
+    /// Replaces this `TabView`'s outer style with a Flash-resident `&'static Style` pointer.
+    #[must_use]
+    pub fn static_style(
+        self,
+        style: &'static Style,
+    ) -> TabView<State, Msg, Pages, &'static Style> {
+        TabView {
+            active_fn: self.active_fn,
+            on_change: self.on_change,
+            on_change_state: self.on_change_state,
+            bar_style: self.bar_style,
+            gap: self.gap,
+            pages: self.pages,
+            last_active: self.last_active,
+            style,
+            _marker: PhantomData,
+        }
+    }
+
     /// Appends a `(label, content_widget)` tab entry (zero-allocation static composition).
     #[must_use]
-    pub fn tab<W>(self, label: &'static str, widget: W) -> TabView<State, Msg, TabEntry<Pages, W>> {
+    pub fn tab<W>(
+        self,
+        label: &'static str,
+        widget: W,
+    ) -> TabView<State, Msg, TabEntry<Pages, W>, S> {
         TabView {
             active_fn: self.active_fn,
             on_change: self.on_change,
@@ -533,6 +614,7 @@ impl<State, Msg, Pages> TabView<State, Msg, Pages> {
                 label,
                 widget,
             },
+            last_active: self.last_active,
             style: self.style,
             _marker: PhantomData,
         }
@@ -572,7 +654,7 @@ impl<State, Msg, Pages> TabView<State, Msg, Pages> {
         font: FontId,
         fonts: &dyn crate::render::FontProvider,
     ) -> (Rect, Rect) {
-        let inner = rect.inset(self.style.padding);
+        let inner = rect.inset(self.style.as_style().padding);
         let bar_h = tab_bar_height(&self.bar_style, font, fonts).min(inner.size.height);
         let bar_rect = Rect::new(inner.left(), inner.top(), inner.size.width, bar_h);
         let offset_y = bar_h.saturating_add(u32::from(self.gap));
@@ -587,7 +669,7 @@ impl<State, Msg, Pages> TabView<State, Msg, Pages> {
     }
 }
 
-impl<State, Msg, Pages> Styled for TabView<State, Msg, Pages> {
+impl<State, Msg, Pages> Styled for TabView<State, Msg, Pages, Style> {
     #[inline]
     fn style_mut(&mut self) -> &mut Style {
         &mut self.style
@@ -599,16 +681,17 @@ impl<State, Msg, Pages> Styled for TabView<State, Msg, Pages> {
     }
 }
 
-impl<State, Msg, Pages> Widget<State, Msg> for TabView<State, Msg, Pages>
+impl<State, Msg, Pages, S: StyleRef> Widget<State, Msg> for TabView<State, Msg, Pages, S>
 where
     Pages: TabList<State, Msg>,
 {
     fn widget_style(&self) -> &Style {
-        &self.style
+        self.style.as_style()
     }
 
     fn measure(&self, state: &State, available: Size, ctx: &LayoutCtx<'_>) -> Size {
-        let inherited = ctx.inherited.inherit(&self.style);
+        let style = self.style.as_style();
+        let inherited = ctx.inherited.inherit(style);
         let bar_h = tab_bar_height(&self.bar_style, inherited.font, ctx.fonts);
         let count = self.pages.count();
         let active = if count == 0 {
@@ -616,10 +699,10 @@ where
         } else {
             (self.active_fn)(state).min(count.saturating_sub(1))
         };
-        let inner_w = available.width.saturating_sub(self.style.padding.horizontal());
+        let inner_w = available.width.saturating_sub(style.padding.horizontal());
         let inner_h = available
             .height
-            .saturating_sub(self.style.padding.vertical())
+            .saturating_sub(style.padding.vertical())
             .saturating_sub(bar_h)
             .saturating_sub(u32::from(self.gap));
         let content_sz = self
@@ -628,19 +711,19 @@ where
         let natural_h = bar_h
             .saturating_add(u32::from(self.gap))
             .saturating_add(content_sz.height)
-            .saturating_add(self.style.padding.vertical());
+            .saturating_add(style.padding.vertical());
         Size::new(
-            self.style
+            style
                 .width
                 .resolve(available.width)
                 .unwrap_or(available.width),
-            self.style.height.resolve(available.height).unwrap_or(natural_h),
+            style.height.resolve(available.height).unwrap_or(natural_h),
         )
     }
 
     fn focus_count(&self, state: &State) -> usize {
         let count = self.pages.count();
-        if self.style.disabled == Some(true) || count == 0 {
+        if self.style.as_style().disabled == Some(true) || count == 0 {
             return 0;
         }
         let active = (self.active_fn)(state).min(count.saturating_sub(1));
@@ -653,15 +736,17 @@ where
         rect: Rect,
         ctx: &mut RenderCtx<'_, '_, R>,
     ) -> Result<(), R::Error> {
-        let _ = render_box(ctx.renderer, rect, &self.style, ctx.theme)?;
+        let style = *self.style.as_style();
+        let _ = render_box(ctx.renderer, rect, &style, ctx.theme)?;
         let count = self.pages.count();
         if count == 0 {
             return Ok(());
         }
-        let inherited = ctx.inherited.inherit(&self.style);
+        let inherited = ctx.inherited.inherit(&style);
         let bar_font = inherited.inherit(&self.bar_style).font;
         let (bar_rect, content_rect) = self.split_rects(rect, bar_font, ctx.fonts);
         let active = (self.active_fn)(state).min(count.saturating_sub(1));
+        self.last_active = active.min(usize::from(u8::MAX)) as u8;
 
         if !inherited.disabled {
             let _ = ctx.next_focus_slot(bar_rect);
@@ -694,7 +779,7 @@ where
         ctx: &mut EventCtx<'_>,
     ) -> EventResult<Msg> {
         let count = self.pages.count();
-        let inherited = ctx.inherited.inherit(&self.style);
+        let inherited = ctx.inherited.inherit(self.style.as_style());
         if inherited.disabled || count == 0 {
             return EventResult::Ignored;
         }
@@ -746,13 +831,29 @@ where
 
     fn tick(&mut self, dt_ms: u32) -> bool {
         let count = self.pages.count();
-        let mut active = false;
-        for i in 0..count {
-            if self.pages.tick_at(i, dt_ms) {
-                active = true;
-            }
+        if count == 0 {
+            return false;
         }
-        active
+        let idx = usize::from(self.last_active).min(count.saturating_sub(1));
+        self.pages.tick_at(idx, dt_ms)
+    }
+
+    fn tick_dirty(&mut self, dt_ms: u32, dirty: &mut DirtyRegion<8>) -> bool {
+        let count = self.pages.count();
+        if count == 0 {
+            return false;
+        }
+        let idx = usize::from(self.last_active).min(count.saturating_sub(1));
+        self.pages.tick_dirty_at(idx, dt_ms, dirty)
+    }
+
+    fn next_tick_in_ms(&self) -> Option<u32> {
+        let count = self.pages.count();
+        if count == 0 {
+            return None;
+        }
+        let idx = usize::from(self.last_active).min(count.saturating_sub(1));
+        self.pages.next_tick_at(idx)
     }
 
     fn render_overlay<R: Renderer>(
@@ -765,7 +866,7 @@ where
         if count == 0 {
             return Ok(());
         }
-        let inherited = ctx.inherited.inherit(&self.style);
+        let inherited = ctx.inherited.inherit(self.style.as_style());
         let bar_font = inherited.inherit(&self.bar_style).font;
         let (_, content_rect) = self.split_rects(rect, bar_font, ctx.fonts);
         let active = (self.active_fn)(state).min(count.saturating_sub(1));
@@ -783,7 +884,7 @@ where
         if count == 0 {
             return EventResult::Ignored;
         }
-        let inherited = ctx.inherited.inherit(&self.style);
+        let inherited = ctx.inherited.inherit(self.style.as_style());
         let bar_font = inherited.inherit(&self.bar_style).font;
         let (_, content_rect) = self.split_rects(rect, bar_font, ctx.fonts);
         let active = (self.active_fn)(state).min(count.saturating_sub(1));

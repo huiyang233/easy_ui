@@ -1,15 +1,16 @@
-//! Zero-allocation fixed-capacity `TextBuf<N>` buffer and `TextInput` widget (with integrated floating virtual keyboard).
+//! Zero-allocation fixed-capacity `TextBuf<N>` buffer (with zero-`core::fmt` numeric formatters)
+//! and `TextInput` widget (with integrated floating virtual keyboard and `.static_style(&'static Style)`).
 
-use crate::geometry::{Edges, Point, Rect, Size};
+use crate::geometry::{CompactRect, Edges, Point, Rect, Size};
 use crate::input::{EventResult, NavEvent, PointerEvent, UiEvent};
 use crate::layout::{EventCtx, LayoutCtx, RenderCtx};
-use crate::render::{Renderer, render_box};
-use crate::style::{Border, Style, Styled};
+use crate::render::{DirtyRegion, Renderer, render_box};
+use crate::style::{Border, Style, StyleRef, Styled};
 use crate::theme::{ColorToken, ColorValue};
-use crate::widget::keyboard::{InputMode, KeyAction, TextKbPage, VirtualKeyboard};
+use crate::widget::keyboard::{InputMode, KeyAction, KeyboardLabels, TextKbPage, VirtualKeyboard};
 use crate::widget::traits::Widget;
 
-/// Zero-allocation fixed-capacity UTF-8 text buffer (suitable for `no_std` input state storage).
+/// Zero-allocation fixed-capacity UTF-8 text buffer (suitable for `no_std` input state and zero-`core::fmt` formatting).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TextBuf<const N: usize = 32> {
     bytes: [u8; N],
@@ -36,11 +37,7 @@ impl<const N: usize> TextBuf<N> {
     #[must_use]
     pub fn from_str_truncated(s: &str) -> Self {
         let mut buf = Self::new();
-        for ch in s.chars() {
-            if !buf.push_char(ch) {
-                break;
-            }
-        }
+        let _ = buf.push_str(s);
         buf
     }
 
@@ -59,10 +56,27 @@ impl<const N: usize> TextBuf<N> {
         self.len
     }
 
+    /// Remaining byte capacity.
+    #[must_use]
+    pub const fn remaining(&self) -> usize {
+        N.saturating_sub(self.len)
+    }
+
     /// Whether the buffer is empty.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.len == 0
+    }
+
+    #[inline]
+    fn push_ascii_byte(&mut self, b: u8) -> bool {
+        if let Some(slot) = self.bytes.get_mut(self.len) {
+            *slot = b;
+            self.len = self.len.saturating_add(1);
+            true
+        } else {
+            false
+        }
     }
 
     /// Append a single UTF-8 character; returns `false` without panicking if capacity is full.
@@ -80,6 +94,129 @@ impl<const N: usize> TextBuf<N> {
         } else {
             false
         }
+    }
+
+    /// Append a UTF-8 string slice (safely truncating at UTF-8 boundaries if capacity is exceeded).
+    /// Returns `true` if the entire string fit without truncation.
+    pub fn push_str(&mut self, s: &str) -> bool {
+        let bytes = s.as_bytes();
+        if let Some(end) = self.len.checked_add(bytes.len())
+            && let Some(dst) = self.bytes.get_mut(self.len..end)
+        {
+            dst.copy_from_slice(bytes);
+            self.len = end;
+            return true;
+        }
+        for ch in s.chars() {
+            if !self.push_char(ch) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Append an unsigned 32-bit decimal integer with zero `core::fmt` Flash overhead.
+    pub fn push_u32(&mut self, val: u32) -> bool {
+        self.push_u32_padded(val, 1, b'0')
+    }
+
+    /// Append an unsigned 32-bit decimal integer left-padded to `min_width` with ASCII byte `pad` (e.g., `push_u32_padded(5, 2, b'0')` -> `"05"`).
+    pub fn push_u32_padded(&mut self, mut val: u32, min_width: usize, pad: u8) -> bool {
+        let pad_byte = if pad.is_ascii() { pad } else { b' ' };
+        let mut digits = [0u8; 10];
+        let mut dlen = 0usize;
+        if val == 0 {
+            digits[0] = b'0';
+            dlen = 1;
+        } else {
+            while val > 0 && dlen < digits.len() {
+                if let Some(slot) = digits.get_mut(dlen) {
+                    *slot = b'0' + (val % 10) as u8;
+                    dlen = dlen.saturating_add(1);
+                }
+                val /= 10;
+            }
+        }
+        let mut ok = true;
+        let pad_count = min_width.saturating_sub(dlen);
+        for _ in 0..pad_count {
+            ok &= self.push_ascii_byte(pad_byte);
+        }
+        while dlen > 0 {
+            dlen = dlen.saturating_sub(1);
+            if let Some(&b) = digits.get(dlen) {
+                ok &= self.push_ascii_byte(b);
+            }
+        }
+        ok
+    }
+
+    /// Append a signed 32-bit decimal integer with zero `core::fmt` Flash overhead.
+    pub fn push_i32(&mut self, val: i32) -> bool {
+        let mut ok = true;
+        if val < 0 {
+            ok &= self.push_ascii_byte(b'-');
+        }
+        ok &= self.push_u32(val.unsigned_abs());
+        ok
+    }
+
+    /// Append a fixed-point decimal number with zero floats and zero `core::fmt` overhead.
+    ///
+    /// Example: `push_fixed(254, 1)` writes `"25.4"`, `push_fixed(-5, 2)` writes `"-0.05"`.
+    pub fn push_fixed(&mut self, scaled: i32, decimals: u8) -> bool {
+        if decimals == 0 {
+            return self.push_i32(scaled);
+        }
+        let dec = decimals.min(9);
+        let mut scale = 1u32;
+        for _ in 0..dec {
+            scale = scale.saturating_mul(10);
+        }
+        let mut ok = true;
+        if scaled < 0 {
+            ok &= self.push_ascii_byte(b'-');
+        }
+        let mag = scaled.unsigned_abs();
+        let whole = mag / scale;
+        let frac = mag % scale;
+        ok &= self.push_u32(whole);
+        ok &= self.push_ascii_byte(b'.');
+        ok &= self.push_u32_padded(frac, usize::from(dec), b'0');
+        ok
+    }
+
+    /// Append a 32-bit hexadecimal integer (no `"0x"` prefix) with zero `core::fmt` overhead.
+    pub fn push_hex_u32(&mut self, mut val: u32, uppercase: bool) -> bool {
+        let alpha_base = if uppercase { b'A' } else { b'a' };
+        let mut digits = [0u8; 8];
+        let mut dlen = 0usize;
+        if val == 0 {
+            digits[0] = b'0';
+            dlen = 1;
+        } else {
+            while val > 0 && dlen < digits.len() {
+                let nib = (val & 0x0F) as u8;
+                let ch = if nib < 10 {
+                    b'0' + nib
+                } else {
+                    alpha_base + (nib - 10)
+                };
+                if let Some(slot) = digits.get_mut(dlen) {
+                    *slot = ch;
+                    dlen = dlen.saturating_add(1);
+                }
+                val >>= 4;
+            }
+        }
+        let mut ok = true;
+        while dlen > 0 {
+            dlen = dlen.saturating_sub(1);
+            if let Some(&b) = digits.get(dlen) {
+                ok &= self.push_ascii_byte(b);
+            }
+        }
+        ok
     }
 
     /// Remove the last complete UTF-8 character.
@@ -106,8 +243,16 @@ impl<const N: usize> TextBuf<N> {
     }
 }
 
-/// Text input widget (supports full text / numeric keyboard modes, placeholder, password masking, blinking cursor, and floating virtual keyboard).
-pub struct TextInput<'a, State, Msg: Copy, const N: usize = 32> {
+impl<const N: usize> core::fmt::Write for TextBuf<N> {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let _ = self.push_str(s);
+        Ok(())
+    }
+}
+
+/// Text input widget (supports full text / numeric keyboard modes, placeholder, password masking,
+/// blinking cursor with localized dirty rect, floating virtual keyboard, and `.static_style(&'static Style)`).
+pub struct TextInput<'a, State, Msg: Copy, const N: usize = 32, S: StyleRef = Style> {
     buf_fn: fn(&State) -> &TextBuf<N>,
     buf_mut_fn: fn(&mut State) -> &mut TextBuf<N>,
     placeholder: &'a str,
@@ -115,14 +260,15 @@ pub struct TextInput<'a, State, Msg: Copy, const N: usize = 32> {
     on_submit: Option<Msg>,
     on_submit_state: Option<fn(&mut State)>,
     keyboard: VirtualKeyboard,
+    last_rect: CompactRect,
     active: bool,
-    cursor_blink_ms: u32,
+    cursor_blink_ms: u16,
     cursor_visible: bool,
-    style: Style,
+    style: S,
 }
 
-impl<'a, State, Msg: Copy, const N: usize> TextInput<'a, State, Msg, N> {
-    /// Create a text input widget (defaults to full keyboard mode `InputMode::Text`).
+impl<'a, State, Msg: Copy, const N: usize> TextInput<'a, State, Msg, N, Style> {
+    /// Create a text input widget (defaults to full keyboard mode `InputMode::Text` and ASCII-safe labels).
     #[must_use]
     pub const fn new(
         buf_fn: fn(&State) -> &TextBuf<N>,
@@ -131,11 +277,12 @@ impl<'a, State, Msg: Copy, const N: usize> TextInput<'a, State, Msg, N> {
         Self {
             buf_fn,
             buf_mut_fn,
-            placeholder: "点击输入...",
+            placeholder: "Tap to input...",
             password: false,
             on_submit: None,
             on_submit_state: None,
             keyboard: VirtualKeyboard::new(InputMode::Text),
+            last_rect: CompactRect::ZERO,
             active: false,
             cursor_blink_ms: 0,
             cursor_visible: true,
@@ -144,6 +291,30 @@ impl<'a, State, Msg: Copy, const N: usize> TextInput<'a, State, Msg, N> {
                 .border(1, ColorValue::Token(ColorToken::Border))
                 .radius(6)
                 .padding(Edges::xy(10, 6)),
+        }
+    }
+}
+
+impl<'a, State, Msg: Copy, const N: usize, S: StyleRef> TextInput<'a, State, Msg, N, S> {
+    /// Replaces this input's style with a Flash-resident `&'static Style` pointer.
+    #[must_use]
+    pub fn static_style(
+        self,
+        style: &'static Style,
+    ) -> TextInput<'a, State, Msg, N, &'static Style> {
+        TextInput {
+            buf_fn: self.buf_fn,
+            buf_mut_fn: self.buf_mut_fn,
+            placeholder: self.placeholder,
+            password: self.password,
+            on_submit: self.on_submit,
+            on_submit_state: self.on_submit_state,
+            keyboard: self.keyboard,
+            last_rect: self.last_rect,
+            active: self.active,
+            cursor_blink_ms: self.cursor_blink_ms,
+            cursor_visible: self.cursor_visible,
+            style,
         }
     }
 
@@ -158,6 +329,13 @@ impl<'a, State, Msg: Copy, const N: usize> TextInput<'a, State, Msg, N> {
     #[must_use]
     pub const fn keyboard_height(mut self, height: crate::geometry::Px) -> Self {
         self.keyboard.height = Some(height.0);
+        self
+    }
+
+    /// Set custom Flash-resident special key labels for the floating keyboard (e.g., `&KeyboardLabels::ZH`).
+    #[must_use]
+    pub const fn keyboard_labels(mut self, labels: &'static KeyboardLabels) -> Self {
+        self.keyboard.labels = Some(labels);
         self
     }
 
@@ -248,7 +426,7 @@ impl<'a, State, Msg: Copy, const N: usize> TextInput<'a, State, Msg, N> {
     }
 }
 
-impl<State, Msg: Copy, const N: usize> Styled for TextInput<'_, State, Msg, N> {
+impl<State, Msg: Copy, const N: usize> Styled for TextInput<'_, State, Msg, N, Style> {
     #[inline]
     fn style_mut(&mut self) -> &mut Style {
         &mut self.style
@@ -260,28 +438,35 @@ impl<State, Msg: Copy, const N: usize> Styled for TextInput<'_, State, Msg, N> {
     }
 }
 
-impl<State, Msg: Copy, const N: usize> Widget<State, Msg> for TextInput<'_, State, Msg, N> {
+impl<State, Msg: Copy, const N: usize, S: StyleRef> Widget<State, Msg>
+    for TextInput<'_, State, Msg, N, S>
+{
     fn widget_style(&self) -> &Style {
-        &self.style
+        self.style.as_style()
     }
 
     fn measure(&self, _state: &State, available: Size, ctx: &LayoutCtx<'_>) -> Size {
-        let inherited = ctx.inherited.inherit(&self.style);
+        let style = self.style.as_style();
+        let inherited = ctx.inherited.inherit(style);
         let line_h = u32::from(ctx.fonts.line_height(inherited.font));
         let default_h = line_h
-            .saturating_add(self.style.padding.vertical())
+            .saturating_add(style.padding.vertical())
             .max(32);
         Size::new(
-            self.style
+            style
                 .width
                 .resolve(available.width)
                 .unwrap_or(available.width),
-            self.style.height.resolve(available.height).unwrap_or(default_h),
+            style.height.resolve(available.height).unwrap_or(default_h),
         )
     }
 
     fn focus_count(&self, _state: &State) -> usize {
-        if self.style.disabled == Some(true) { 0 } else { 1 }
+        if self.style.as_style().disabled == Some(true) {
+            0
+        } else {
+            1
+        }
     }
 
     fn render<R: Renderer>(
@@ -290,12 +475,18 @@ impl<State, Msg: Copy, const N: usize> Widget<State, Msg> for TextInput<'_, Stat
         rect: Rect,
         ctx: &mut RenderCtx<'_, '_, R>,
     ) -> Result<(), R::Error> {
-        let inherited = ctx.inherited.inherit(&self.style);
+        let style = self.style.as_style();
+        let inherited = ctx.inherited.inherit(style);
         if !inherited.disabled {
             let _ = ctx.next_focus_slot(rect);
         }
+        self.last_rect = CompactRect::from_rect(rect);
 
-        let mut draw_style = self.style;
+        if rect.intersect(ctx.renderer.raster_clip()).is_empty() {
+            return Ok(());
+        }
+
+        let mut draw_style = *style;
         if self.active {
             draw_style.border = Some(Border::new(2, ColorValue::Token(ColorToken::Primary)));
         }
@@ -327,14 +518,22 @@ impl<State, Msg: Copy, const N: usize> Widget<State, Msg> for TextInput<'_, Stat
         let ty = content
             .top()
             .saturating_add((content.size.height.saturating_sub(ts.height) / 2) as i32);
-        ctx.draw_text(Point::new(content.left(), ty), display_str, inherited.font, text_color)?;
+        ctx.draw_text(
+            Point::new(content.left(), ty),
+            display_str,
+            inherited.font,
+            text_color,
+        )?;
 
         // Draw blinking vertical cursor when active
         if self.active && self.cursor_visible {
             let cursor_x = if buf.is_empty() {
                 content.left()
             } else {
-                content.left().saturating_add(ts.width as i32).saturating_add(1)
+                content
+                    .left()
+                    .saturating_add(ts.width as i32)
+                    .saturating_add(1)
             };
             let cursor_h = ts.height.max(14);
             let cursor_y = content
@@ -376,7 +575,6 @@ impl<State, Msg: Copy, const N: usize> Widget<State, Msg> for TextInput<'_, Stat
         }
 
         match event {
-            // Encoder: rotate to select a key on the virtual keyboard, press Confirm to input it, press Back to close
             UiEvent::Nav(NavEvent::Adjust(delta)) => {
                 self.keyboard.move_selection(delta);
                 ctx.changed = true;
@@ -395,7 +593,6 @@ impl<State, Msg: Copy, const N: usize> Widget<State, Msg> for TextInput<'_, Stat
                 ctx.changed = true;
                 EventResult::Consumed
             }
-            // Touch: tap virtual keyboard keys to input; tap outside the keyboard to dismiss it
             UiEvent::Pointer(PointerEvent::Click(pos)) => {
                 if let Some((idx, action)) = self.keyboard.hit_test(root_rect.size, pos) {
                     self.keyboard.selected_idx = idx;
@@ -421,7 +618,7 @@ impl<State, Msg: Copy, const N: usize> Widget<State, Msg> for TextInput<'_, Stat
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
     ) -> EventResult<Msg> {
-        let inherited = ctx.inherited.inherit(&self.style);
+        let inherited = ctx.inherited.inherit(self.style.as_style());
         if inherited.disabled {
             return EventResult::Ignored;
         }
@@ -457,13 +654,35 @@ impl<State, Msg: Copy, const N: usize> Widget<State, Msg> for TextInput<'_, Stat
         if !self.active {
             return false;
         }
-        self.cursor_blink_ms = self.cursor_blink_ms.saturating_add(dt_ms);
-        if self.cursor_blink_ms >= 500 {
-            self.cursor_blink_ms = self.cursor_blink_ms.saturating_sub(500);
+        let next = u32::from(self.cursor_blink_ms).saturating_add(dt_ms);
+        if next >= 500 {
+            self.cursor_blink_ms = (next % 500) as u16;
             self.cursor_visible = !self.cursor_visible;
             true
         } else {
+            self.cursor_blink_ms = next as u16;
             false
+        }
+    }
+
+    fn tick_dirty(&mut self, dt_ms: u32, dirty: &mut DirtyRegion<8>) -> bool {
+        if self.tick(dt_ms) {
+            if self.last_rect.is_empty() {
+                dirty.mark_full();
+            } else {
+                dirty.mark_rect(self.last_rect.to_rect());
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn next_tick_in_ms(&self) -> Option<u32> {
+        if self.active {
+            Some(500u32.saturating_sub(u32::from(self.cursor_blink_ms)).max(1))
+        } else {
+            None
         }
     }
 }

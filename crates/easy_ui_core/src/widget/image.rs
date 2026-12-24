@@ -1,6 +1,6 @@
 //! `Image` widget (zero-copy pixel buffers for RGBA8 / RGB565 / Alpha8 / Mono with scaling and rounded clipping).
 
-use crate::color::{Color, Rgb565};
+use crate::color::{Color, Rgb565, mul_alpha_fast};
 use crate::geometry::{Point, Rect, Size};
 use crate::layout::{LayoutCtx, RenderCtx};
 use crate::render::{Renderer, render_box};
@@ -17,6 +17,8 @@ pub enum ImageFormat {
     Rgb565,
     /// 1 byte per pixel: 256-level anti-aliased alpha mask (75% smaller than RGBA8, supports theme tinting via `.tint()`).
     Alpha8,
+    /// 4 bits per pixel (2 pixels per byte, high nibble first): 16-level anti-aliased alpha mask (50% smaller than `Alpha8`, supports `.tint()`).
+    Alpha4,
     /// 1 bit per pixel (MSB first, byte-aligned rows `width.div_ceil(8)`); foreground uses `tint` or theme text color.
     Mono,
 }
@@ -80,6 +82,17 @@ impl<'a> ImageData<'a> {
         }
     }
 
+    /// Constructs 4-bit packed anti-aliased alpha mask image data (2 pixels per byte, high nibble first; 50% smaller than `Alpha8`).
+    #[must_use]
+    pub const fn from_alpha4(width: u16, height: u16, pixels: &'a [u8]) -> Self {
+        Self {
+            width,
+            height,
+            format: ImageFormat::Alpha4,
+            pixels,
+        }
+    }
+
     /// Constructs 1-bit monochrome bitmap data.
     #[must_use]
     pub const fn from_mono(width: u16, height: u16, pixels: &'a [u8]) -> Self {
@@ -118,7 +131,18 @@ impl<'a> ImageData<'a> {
             ImageFormat::Alpha8 => {
                 let idx = sy.saturating_mul(w).saturating_add(sx) as usize;
                 let a = *self.pixels.get(idx)?;
-                let eff_a = ((u16::from(mono_fg.a) * u16::from(a) + 127) / 255) as u8;
+                let eff_a = mul_alpha_fast(mono_fg.a, a);
+                Some(Color::rgba(mono_fg.r, mono_fg.g, mono_fg.b, eff_a))
+            }
+            ImageFormat::Alpha4 => {
+                let px_idx = sy.saturating_mul(w).saturating_add(sx) as usize;
+                let byte = *self.pixels.get(px_idx / 2)?;
+                let nib = if (px_idx & 1) == 0 {
+                    (byte >> 4) & 0x0F
+                } else {
+                    byte & 0x0F
+                };
+                let eff_a = mul_alpha_fast(mono_fg.a, nib.saturating_mul(17));
                 Some(Color::rgba(mono_fg.r, mono_fg.g, mono_fg.b, eff_a))
             }
             ImageFormat::Mono => {
@@ -179,7 +203,8 @@ fn compute_target_rect(data: ImageData<'_>, fit: ImageFit, content: Rect) -> Rec
     }
 }
 
-/// Renders `ImageData` into the content area with scaling, tinting, and rounded-corner clipping.
+/// Renders `ImageData` into the content area with `raster_clip` culling, fast 1:1 row blitting,
+/// 16.16 fixed-point DDA scaling (zero per-pixel division), tinting, and rounded-corner clipping.
 pub(crate) fn render_image_data<R: Renderer>(
     data: ImageData<'_>,
     fit: ImageFit,
@@ -188,9 +213,55 @@ pub(crate) fn render_image_data<R: Renderer>(
     rect: Rect,
     ctx: &mut RenderCtx<'_, '_, R>,
 ) -> Result<(), R::Error> {
+    if rect.intersect(ctx.renderer.raster_clip()).is_empty() {
+        return Ok(());
+    }
     let content = render_box(ctx.renderer, rect, style, ctx.theme)?;
     let dst = compute_target_rect(data, fit, content);
     if dst.is_empty() {
+        return Ok(());
+    }
+
+    let pushed = ctx.renderer.push_clip(content);
+    let visible = dst.intersect(ctx.renderer.raster_clip());
+    if visible.is_empty() {
+        if pushed {
+            ctx.renderer.pop_clip();
+        }
+        return Ok(());
+    }
+
+    let row_start = visible.top().saturating_sub(dst.top()).max(0) as u32;
+    let row_end = visible.bottom().saturating_sub(dst.top()).max(0) as u32;
+    let col_start = visible.left().saturating_sub(dst.left()).max(0) as u32;
+    let col_end = visible.right().saturating_sub(dst.left()).max(0) as u32;
+
+    let sw = u32::from(data.width);
+    let sh = u32::from(data.height);
+    let dw = dst.size.width.max(1);
+    let dh = dst.size.height.max(1);
+    let max_r = (dst.size.width.min(dst.size.height) / 2) as i32;
+    let r = i32::from(style.radius).min(max_r);
+
+    // 1. Ultra-fast path: 1:1 unscaled rectangular RGB565 direct row blit (zero Color roundtrip, zero division)
+    if data.format == ImageFormat::Rgb565 && sw == dw && sh == dh && r == 0 {
+        let src_row_bytes = (sw as usize).saturating_mul(2);
+        let x_byte_start = (col_start as usize).saturating_mul(2);
+        let x_byte_end = (col_end as usize).saturating_mul(2);
+        let dst_x = dst.left().saturating_add(col_start as i32);
+        for row in row_start..row_end {
+            let base = (row as usize).saturating_mul(src_row_bytes);
+            if let Some(span) = data
+                .pixels
+                .get(base.saturating_add(x_byte_start)..base.saturating_add(x_byte_end))
+            {
+                let py = dst.top().saturating_add(row as i32);
+                ctx.renderer.blit_rgb565_row(Point::new(dst_x, py), span)?;
+            }
+        }
+        if pushed {
+            ctx.renderer.pop_clip();
+        }
         return Ok(());
     }
 
@@ -198,57 +269,100 @@ pub(crate) fn render_image_data<R: Renderer>(
         .map(|c| c.resolve(ctx.theme))
         .unwrap_or_else(|| ctx.theme.color(ColorToken::Text));
 
-    let pushed = ctx.renderer.push_clip(content);
-    let sw = u32::from(data.width);
-    let sh = u32::from(data.height);
-    let dw = dst.size.width.max(1);
-    let dh = dst.size.height.max(1);
-    let max_r = (dst.size.width.min(dst.size.height) / 2) as i64;
-    let r = i64::from(style.radius).min(max_r);
+    let r_sq = r.saturating_mul(r);
+    let w_i = dst.size.width as i32;
+    let h_i = dst.size.height as i32;
 
-    for row in 0..dst.size.height {
-        let sy = ((u64::from(row) * u64::from(sh)) / u64::from(dh)) as u32;
-        let py = dst.top().saturating_add(row as i32);
-        for col in 0..dst.size.width {
-            if r > 0 {
-                let rx = i64::from(col);
-                let ry = i64::from(row);
-                let w_i = i64::from(dst.size.width);
-                let h_i = i64::from(dst.size.height);
-                let corner_dx = if rx < r {
-                    r - 1 - rx
-                } else if rx >= w_i - r {
-                    rx - (w_i - r)
-                } else {
-                    0
-                };
-                let corner_dy = if ry < r {
+    // 2. Fast 1:1 unscaled path (zero division, pre-clipped to visible band)
+    if sw == dw && sh == dh {
+        for row in row_start..row_end {
+            let py = dst.top().saturating_add(row as i32);
+            let ry = row as i32;
+            let corner_dy = if r > 0 {
+                if ry < r {
                     r - 1 - ry
                 } else if ry >= h_i - r {
                     ry - (h_i - r)
                 } else {
                     0
-                };
-                if corner_dx > 0
-                    && corner_dy > 0
-                    && corner_dx * corner_dx + corner_dy * corner_dy > r * r
-                {
-                    continue;
+                }
+            } else {
+                0
+            };
+            let dy_sq = corner_dy.saturating_mul(corner_dy);
+            for col in col_start..col_end {
+                if corner_dy > 0 {
+                    let rx = col as i32;
+                    let corner_dx = if rx < r {
+                        r - 1 - rx
+                    } else if rx >= w_i - r {
+                        rx - (w_i - r)
+                    } else {
+                        0
+                    };
+                    if corner_dx > 0 && corner_dx.saturating_mul(corner_dx) + dy_sq > r_sq {
+                        continue;
+                    }
+                }
+                if let Some(pixel) = data.sample(col, row, mono_fg) {
+                    let a = pixel.alpha();
+                    let pt = Point::new(dst.left().saturating_add(col as i32), py);
+                    if a == 255 {
+                        ctx.renderer.draw_pixel(pt, pixel)?;
+                    } else if a > 0 {
+                        ctx.renderer.blend_pixel(pt, pixel, a)?;
+                    }
                 }
             }
-
-            let sx = ((u64::from(col) * u64::from(sw)) / u64::from(dw)) as u32;
-            if let Some(pixel) = data.sample(sx, sy, mono_fg) {
-                let a = pixel.alpha();
-                if a == 255 {
-                    ctx.renderer
-                        .draw_pixel(Point::new(dst.left().saturating_add(col as i32), py), pixel)?;
-                } else if a > 0 {
-                    ctx.renderer.blend_pixel(
-                        Point::new(dst.left().saturating_add(col as i32), py),
-                        pixel,
-                        a,
-                    )?;
+        }
+    } else {
+        // 3. Scaled path using 16.16 fixed-point DDA stepping (zero division inside pixel loops)
+        let step_x = (sw << 16) / dw;
+        let step_y = (sh << 16) / dh;
+        let mut sy_fp = row_start.saturating_mul(step_y);
+        let init_sx_fp = col_start.saturating_mul(step_x);
+        for row in row_start..row_end {
+            let sy = (sy_fp >> 16).min(sh.saturating_sub(1));
+            sy_fp = sy_fp.saturating_add(step_y);
+            let py = dst.top().saturating_add(row as i32);
+            let ry = row as i32;
+            let corner_dy = if r > 0 {
+                if ry < r {
+                    r - 1 - ry
+                } else if ry >= h_i - r {
+                    ry - (h_i - r)
+                } else {
+                    0
+                }
+            } else {
+                0
+            };
+            let dy_sq = corner_dy.saturating_mul(corner_dy);
+            let mut sx_fp = init_sx_fp;
+            for col in col_start..col_end {
+                let sx = (sx_fp >> 16).min(sw.saturating_sub(1));
+                sx_fp = sx_fp.saturating_add(step_x);
+                if corner_dy > 0 {
+                    let rx = col as i32;
+                    let corner_dx = if rx < r {
+                        r - 1 - rx
+                    } else if rx >= w_i - r {
+                        rx - (w_i - r)
+                    } else {
+                        0
+                    };
+                    if corner_dx > 0 && corner_dx.saturating_mul(corner_dx) + dy_sq > r_sq {
+                        continue;
+                    }
+                }
+                if let Some(pixel) = data.sample(sx, sy, mono_fg) {
+                    let a = pixel.alpha();
+                    let pt = Point::new(dst.left().saturating_add(col as i32), py);
+                    if a == 255 {
+                        ctx.renderer.draw_pixel(pt, pixel)?;
+                    } else if a > 0 {
+                        ctx.renderer.blend_pixel(pt, pixel, a)?;
+                    }
                 }
             }
         }

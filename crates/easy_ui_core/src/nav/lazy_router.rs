@@ -4,9 +4,9 @@ use crate::geometry::{Rect, Size};
 use crate::input::{EventResult, UiEvent};
 use crate::layout::{EventCtx, LayoutCtx, RenderCtx};
 use crate::nav::transition::{PageTransition, TransitionState};
-use crate::render::Renderer;
-use crate::style::{Style, Styled};
-use crate::widget::Widget;
+use crate::render::{DirtyRegion, Renderer};
+use crate::style::{Style, StyleRef, Styled};
+use crate::widget::traits::{Widget, min_opt_ms};
 
 /// Defines a memory-saving `enum` page container in one call and automatically implements `Widget<State, Msg>` (zero dependencies, zero heap allocation).
 ///
@@ -79,6 +79,22 @@ macro_rules! define_pages {
                 }
             }
 
+            fn tick_dirty(
+                &mut self,
+                dt_ms: u32,
+                dirty: &mut $crate::render::DirtyRegion<8>,
+            ) -> bool {
+                match self {
+                    $(Self::$variant(p) => p.tick_dirty(dt_ms, dirty),)+
+                }
+            }
+
+            fn next_tick_in_ms(&self) -> Option<u32> {
+                match self {
+                    $(Self::$variant(p) => p.next_tick_in_ms(),)+
+                }
+            }
+
             fn render_overlay<R: $crate::render::Renderer>(
                 &mut self,
                 state: &$state,
@@ -105,23 +121,33 @@ macro_rules! define_pages {
     };
 }
 
-/// Memory-saving multi-page router that constructs the active page on demand (RAM usage is `max(page)`; automatically resets focus to 0 on `push` and restores focus on `pop`).
+/// Memory-saving multi-page router that constructs the active page on demand (RAM usage is `max(page)`;
+/// automatically resets focus to 0 on `push` and restores focus on `pop`; supports `.static_style(&'static Style)`).
 ///
 /// - Use the resident [`crate::nav::Router`] when there are few pages and you want to preserve per-page scroll/animation state;
 /// - Use `LazyRouter` with [`define_pages!`] when there are many pages (10–50) or RAM is tight,
 ///   keeping only the active page in memory with zero heap allocation and zero fragmentation.
-pub struct LazyRouter<State, R: Copy + PartialEq, Page, const DEPTH: usize = 8> {
+pub struct LazyRouter<
+    State,
+    R: Copy + PartialEq,
+    Page,
+    const DEPTH: usize = 8,
+    S: StyleRef = Style,
+> {
     route_fn: fn(&State) -> (R, usize),
     builder_fn: fn(R) -> Page,
     active_route: Option<R>,
     active_page: Option<Page>,
-    last_depth: usize,
-    focus_stack: [usize; DEPTH],
+    last_depth: u16,
+    last_focus_count: u16,
+    focus_stack: [u16; DEPTH],
     transition: TransitionState,
-    style: Style,
+    style: S,
 }
 
-impl<State, R: Copy + PartialEq, Page, const DEPTH: usize> LazyRouter<State, R, Page, DEPTH> {
+impl<State, R: Copy + PartialEq, Page, const DEPTH: usize>
+    LazyRouter<State, R, Page, DEPTH, Style>
+{
     /// Creates an on-demand multi-page router (pass `|s: &State| s.nav.snapshot()` and a page builder function).
     #[must_use]
     pub const fn new(route_fn: fn(&State) -> (R, usize), builder_fn: fn(R) -> Page) -> Self {
@@ -131,9 +157,33 @@ impl<State, R: Copy + PartialEq, Page, const DEPTH: usize> LazyRouter<State, R, 
             active_route: None,
             active_page: None,
             last_depth: 0,
+            last_focus_count: 0,
             focus_stack: [0; DEPTH],
             transition: TransitionState::new(PageTransition::None),
             style: Style::new(),
+        }
+    }
+}
+
+impl<State, R: Copy + PartialEq, Page, const DEPTH: usize, S: StyleRef>
+    LazyRouter<State, R, Page, DEPTH, S>
+{
+    /// Replaces this router's outer style with a Flash-resident `&'static Style` pointer.
+    #[must_use]
+    pub fn static_style(
+        self,
+        style: &'static Style,
+    ) -> LazyRouter<State, R, Page, DEPTH, &'static Style> {
+        LazyRouter {
+            route_fn: self.route_fn,
+            builder_fn: self.builder_fn,
+            active_route: self.active_route,
+            active_page: self.active_page,
+            last_depth: self.last_depth,
+            last_focus_count: self.last_focus_count,
+            focus_stack: self.focus_stack,
+            transition: self.transition,
+            style,
         }
     }
 
@@ -169,7 +219,8 @@ impl<State, R: Copy + PartialEq, Page, const DEPTH: usize> LazyRouter<State, R, 
         Page: Widget<State, Msg>,
     {
         let prev_route = self.active_route;
-        let prev_depth = self.last_depth;
+        let prev_depth = usize::from(self.last_depth);
+        let prev_fc = usize::from(self.last_focus_count);
         let prev_focus = focus.current();
 
         let needs_rebuild = match prev_route {
@@ -181,40 +232,53 @@ impl<State, R: Copy + PartialEq, Page, const DEPTH: usize> LazyRouter<State, R, 
             self.active_route = Some(route);
         }
 
+        let cur_fc = self
+            .active_page
+            .as_ref()
+            .map_or(0, |p| p.focus_count(state));
         if focus_base == 0 {
-            let total = self
-                .active_page
-                .as_ref()
-                .map_or(0, |p| p.focus_count(state));
-            focus.set_total(total);
+            focus.set_total(cur_fc);
         }
+
+        let focus_in_prev_router =
+            prev_focus >= focus_base && prev_focus < focus_base.saturating_add(prev_fc);
+        let focus_in_cur_router =
+            prev_focus >= focus_base && prev_focus < focus_base.saturating_add(cur_fc);
 
         match prev_route {
             None => {
-                self.last_depth = depth;
-                if prev_focus >= focus_base {
+                self.last_depth = depth.min(usize::from(u16::MAX)) as u16;
+                self.last_focus_count = cur_fc.min(usize::from(u16::MAX)) as u16;
+                if focus_in_cur_router {
                     let idx = depth.saturating_sub(1);
                     if let Some(slot) = self.focus_stack.get_mut(idx) {
-                        *slot = prev_focus.saturating_sub(focus_base);
+                        *slot = prev_focus
+                            .saturating_sub(focus_base)
+                            .min(usize::from(u16::MAX)) as u16;
                     }
                 }
             }
             Some(pr) if pr == route && prev_depth == depth => {
-                if prev_focus >= focus_base {
+                self.last_focus_count = cur_fc.min(usize::from(u16::MAX)) as u16;
+                if focus_in_cur_router {
                     let idx = depth.saturating_sub(1);
                     if let Some(slot) = self.focus_stack.get_mut(idx) {
-                        *slot = prev_focus.saturating_sub(focus_base);
+                        *slot = prev_focus
+                            .saturating_sub(focus_base)
+                            .min(usize::from(u16::MAX)) as u16;
                     }
                 }
             }
             Some(_) => {
-                // Only adjust focus if it is currently inside this router.
-                if prev_focus >= focus_base {
+                // Only adjust focus if it belonged to this router's previous page.
+                if focus_in_prev_router && focus.pending_focus_id().is_none() {
                     focus.exit_edit();
                     if depth > prev_depth {
                         let prev_idx = prev_depth.saturating_sub(1);
                         if let Some(slot) = self.focus_stack.get_mut(prev_idx) {
-                            *slot = prev_focus.saturating_sub(focus_base);
+                            *slot = prev_focus
+                                .saturating_sub(focus_base)
+                                .min(usize::from(u16::MAX)) as u16;
                         }
                         focus.set_current(focus_base);
                         let cur_idx = depth.saturating_sub(1);
@@ -223,7 +287,11 @@ impl<State, R: Copy + PartialEq, Page, const DEPTH: usize> LazyRouter<State, R, 
                         }
                     } else if depth < prev_depth {
                         let cur_idx = depth.saturating_sub(1);
-                        let restored = self.focus_stack.get(cur_idx).copied().unwrap_or(0);
+                        let restored = self
+                            .focus_stack
+                            .get(cur_idx)
+                            .copied()
+                            .map_or(0, usize::from);
                         focus.set_current(focus_base.saturating_add(restored));
                     } else {
                         focus.set_current(focus_base);
@@ -234,7 +302,8 @@ impl<State, R: Copy + PartialEq, Page, const DEPTH: usize> LazyRouter<State, R, 
                     }
                 }
                 self.transition.trigger(depth >= prev_depth);
-                self.last_depth = depth;
+                self.last_depth = depth.min(usize::from(u16::MAX)) as u16;
+                self.last_focus_count = cur_fc.min(usize::from(u16::MAX)) as u16;
             }
         }
 
@@ -243,7 +312,7 @@ impl<State, R: Copy + PartialEq, Page, const DEPTH: usize> LazyRouter<State, R, 
 }
 
 impl<State, R: Copy + PartialEq, Page, const DEPTH: usize> Styled
-    for LazyRouter<State, R, Page, DEPTH>
+    for LazyRouter<State, R, Page, DEPTH, Style>
 {
     #[inline]
     fn style_mut(&mut self) -> &mut Style {
@@ -256,14 +325,14 @@ impl<State, R: Copy + PartialEq, Page, const DEPTH: usize> Styled
     }
 }
 
-impl<State, Msg, R, Page, const DEPTH: usize> Widget<State, Msg>
-    for LazyRouter<State, R, Page, DEPTH>
+impl<State, Msg, R, Page, const DEPTH: usize, S: StyleRef> Widget<State, Msg>
+    for LazyRouter<State, R, Page, DEPTH, S>
 where
     R: Copy + PartialEq,
     Page: Widget<State, Msg>,
 {
     fn widget_style(&self) -> &Style {
-        &self.style
+        self.style.as_style()
     }
 
     fn measure(&self, state: &State, available: Size, ctx: &LayoutCtx<'_>) -> Size {
@@ -343,6 +412,25 @@ where
         let t = self.transition.tick(dt_ms);
         let p = self.active_page.as_mut().is_some_and(|p| p.tick(dt_ms));
         t || p
+    }
+
+    fn tick_dirty(&mut self, dt_ms: u32, dirty: &mut DirtyRegion<8>) -> bool {
+        let t = self.transition.tick(dt_ms);
+        if t {
+            dirty.mark_full();
+        }
+        let p = self
+            .active_page
+            .as_mut()
+            .is_some_and(|p| p.tick_dirty(dt_ms, dirty));
+        t || p
+    }
+
+    fn next_tick_in_ms(&self) -> Option<u32> {
+        min_opt_ms(
+            self.transition.next_tick_in_ms(),
+            self.active_page.as_ref().and_then(Widget::next_tick_in_ms),
+        )
     }
 
     fn render_overlay<Ren: Renderer>(

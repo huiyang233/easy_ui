@@ -1,16 +1,40 @@
-//! Low-RAM horizontal strip/band RGB565 framebuffer renderer (`Rgb565StripFramebuffer`)
-//! and banded frame driver (`render_rgb565_strips`).
+//! Low-RAM horizontal strip/band RGB565 framebuffer renderer (`Rgb565StripFramebuffer`),
+//! dirty-band driver (`render_rgb565_dirty_strips`), and VSync/TE + Ping-Pong DMA flusher (`BandFlusher`).
 
 use core::convert::Infallible;
 
 use easy_ui_core::app::App;
 use easy_ui_core::color::{Color, Rgb565};
 use easy_ui_core::geometry::{Point, Rect, Size};
-use easy_ui_core::render::{FontProvider, GrayscaleGlyph, Renderer};
+use easy_ui_core::render::{DirtyRegion, FontProvider, GrayscaleGlyph, Renderer};
 use easy_ui_core::style::FontId;
 use easy_ui_core::widget::Widget;
 
-use super::{blit_grayscale_glyph_rgb565, blit_text_8x8_rgb565, fill_u16_fast};
+use super::{
+    blit_grayscale_glyph_rgb565, blit_rgb565_row_buf, blit_text_8x8_rgb565, fill_u16_fast,
+};
+
+/// Hardware band flusher abstraction supporting VSync/TE sync and non-blocking Ping-Pong DMA.
+///
+/// Implement this trait on your LCD SPI/FSMC DMA driver so CPU rendering of band `N + 1` into the
+/// alternate buffer overlaps with DMA transmission of band `N` (zero CPU idle wait between bands).
+pub trait BandFlusher {
+    /// Transport/display error type.
+    type Error;
+
+    /// Optional TE (Tearing Effect) / VSync synchronization hook called once before the first dirty band.
+    fn wait_vsync(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    /// Starts transferring `pixels` for `rect` (may return immediately after starting DMA).
+    ///
+    /// Guaranteed not to be called while a previous transfer is still active (`wait_done` is always called first).
+    fn start_band(&mut self, rect: Rect, pixels: &[u16]) -> Result<(), Self::Error>;
+
+    /// Waits for the currently in-flight transfer (if any) to complete.
+    fn wait_done(&mut self) -> Result<(), Self::Error>;
+}
 
 /// Low-RAM horizontal strip/band RGB565 framebuffer renderer (`no_std`, zero heap).
 ///
@@ -40,7 +64,14 @@ impl<'a> Rgb565StripFramebuffer<'a> {
         y_offset: u32,
         band_height: u32,
     ) -> Self {
-        Self::with_endian(buffer, screen_width, screen_height, y_offset, band_height, false)
+        Self::with_endian(
+            buffer,
+            screen_width,
+            screen_height,
+            y_offset,
+            band_height,
+            false,
+        )
     }
 
     /// Creates a big-endian (byte-swapped) strip renderer for zero-swap SPI/FSMC DMA streaming.
@@ -52,7 +83,14 @@ impl<'a> Rgb565StripFramebuffer<'a> {
         y_offset: u32,
         band_height: u32,
     ) -> Self {
-        Self::with_endian(buffer, screen_width, screen_height, y_offset, band_height, true)
+        Self::with_endian(
+            buffer,
+            screen_width,
+            screen_height,
+            y_offset,
+            band_height,
+            true,
+        )
     }
 
     fn with_endian(
@@ -224,7 +262,11 @@ impl Renderer for Rgb565StripFramebuffer<'_> {
         let fg = color.to_rgb565();
         let be = self.big_endian;
         if let Some(pixel) = self.buffer.get_mut(idx) {
-            let bg = if be { Rgb565(pixel.swap_bytes()) } else { Rgb565(*pixel) };
+            let bg = if be {
+                Rgb565(pixel.swap_bytes())
+            } else {
+                Rgb565(*pixel)
+            };
             let blended = Rgb565::blend(bg, fg, alpha).0;
             let next = if be { blended.swap_bytes() } else { blended };
             *pixel = next;
@@ -296,6 +338,22 @@ impl Renderer for Rgb565StripFramebuffer<'_> {
         Ok(())
     }
 
+    fn blit_rgb565_row(&mut self, origin: Point, pixels_be: &[u8]) -> Result<(), Self::Error> {
+        let touched = blit_rgb565_row_buf(
+            self.buffer,
+            self.screen_size.width as usize,
+            self.y_offset,
+            self.band_height,
+            self.big_endian,
+            origin,
+            pixels_be,
+        );
+        if !touched.is_empty() {
+            self.mark_dirty_rect(touched);
+        }
+        Ok(())
+    }
+
     fn draw_grayscale_glyph_clipped(
         &mut self,
         origin: Point,
@@ -350,6 +408,19 @@ impl Renderer for Rgb565StripFramebuffer<'_> {
     }
 }
 
+#[inline]
+fn band_intersects_dirty(dirty: &DirtyRegion<8>, band_rect: Rect) -> bool {
+    if dirty.is_full() {
+        return true;
+    }
+    for r in dirty.iter() {
+        if !r.intersect(band_rect).is_empty() {
+            return true;
+        }
+    }
+    false
+}
+
 /// Renders an entire `App` frame in horizontal RGB565 strips using a small reusable RAM buffer,
 /// invoking `flush_band(band_rect, pixels)` for each strip.
 pub fn render_rgb565_strips<Root, Fonts, State, Msg, Flush, E>(
@@ -388,7 +459,7 @@ where
 }
 
 /// Renders only the horizontal RGB565 strips that intersect `app.dirty_region()`,
-/// skipping untouched bands completely for ultra-fast partial MCU updates.
+/// skipping untouched bands (including gaps between disjoint dirty rects) for ultra-fast partial MCU updates.
 ///
 /// Returns the number of bands rendered and flushed (0 if nothing was dirty).
 pub fn render_rgb565_dirty_strips<Root, Fonts, State, Msg, Flush, E>(
@@ -408,32 +479,199 @@ where
     if screen_width == 0 || screen_height == 0 || strip_height == 0 || !app.is_dirty() {
         return Ok(0);
     }
-    let bbox = app
-        .dirty_region()
-        .bounding_box(Size::new(screen_width, screen_height));
+    let dirty_snapshot = *app.dirty_region();
+    let bbox = dirty_snapshot.bounding_box(Size::new(screen_width, screen_height));
     if bbox.is_empty() {
         return Ok(0);
     }
 
     let first_y = ((bbox.top().max(0) as u32) / strip_height).saturating_mul(strip_height);
     let end_y = (bbox.bottom().max(0) as u32).min(screen_height);
+
+    // Find the final band intersecting dirty_snapshot so `is_last_band` clears dirty cleanly.
+    let mut last_dirty_y = None;
+    let mut scan_y = first_y;
+    while scan_y < end_y {
+        let h = strip_height.min(screen_height.saturating_sub(scan_y));
+        let band_rect = Rect::new(0, scan_y as i32, screen_width, h);
+        if band_intersects_dirty(&dirty_snapshot, band_rect) {
+            last_dirty_y = Some(scan_y);
+        }
+        scan_y = scan_y.saturating_add(h);
+    }
+    let Some(last_y) = last_dirty_y else {
+        return Ok(0);
+    };
+
     let mut y = first_y;
     let mut flushed = 0u32;
-
-    while y < end_y {
+    while y <= last_y {
         let h = strip_height.min(screen_height.saturating_sub(y));
-        let is_last = y.saturating_add(h) >= end_y;
-        let mut strip = Rgb565StripFramebuffer::new(strip_buf, screen_width, screen_height, y, h);
-        let band_rect = strip.band_rect();
-        let Ok(()) = app.render_band(state, &mut strip, band_rect, is_last);
-        let px_len = (screen_width as usize)
-            .saturating_mul(h as usize)
-            .min(strip_buf.len());
-        if let Some(pixels) = strip_buf.get(..px_len) {
-            flush_band(band_rect, pixels)?;
+        let band_rect = Rect::new(0, y as i32, screen_width, h);
+        if band_intersects_dirty(&dirty_snapshot, band_rect) {
+            let is_last = y == last_y;
+            let mut strip =
+                Rgb565StripFramebuffer::new(strip_buf, screen_width, screen_height, y, h);
+            let Ok(()) = app.render_band(state, &mut strip, band_rect, is_last);
+            let px_len = (screen_width as usize)
+                .saturating_mul(h as usize)
+                .min(strip_buf.len());
+            if let Some(pixels) = strip_buf.get(..px_len) {
+                flush_band(band_rect, pixels)?;
+            }
+            flushed = flushed.saturating_add(1);
         }
-        flushed = flushed.saturating_add(1);
         y = y.saturating_add(h);
     }
     Ok(flushed)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_rgb565_ping_pong_dirty_inner<Root, Fonts, State, Msg, Flusher>(
+    app: &mut App<Root, Fonts>,
+    state: &State,
+    buf_a: &mut [u16],
+    buf_b: &mut [u16],
+    screen_width: u32,
+    screen_height: u32,
+    strip_height: u32,
+    big_endian: bool,
+    flusher: &mut Flusher,
+) -> Result<u32, Flusher::Error>
+where
+    Root: Widget<State, Msg>,
+    Fonts: FontProvider,
+    Flusher: BandFlusher,
+{
+    if screen_width == 0 || screen_height == 0 || strip_height == 0 || !app.is_dirty() {
+        return Ok(0);
+    }
+    let dirty_snapshot = *app.dirty_region();
+    let bbox = dirty_snapshot.bounding_box(Size::new(screen_width, screen_height));
+    if bbox.is_empty() {
+        return Ok(0);
+    }
+
+    let first_y = ((bbox.top().max(0) as u32) / strip_height).saturating_mul(strip_height);
+    let end_y = (bbox.bottom().max(0) as u32).min(screen_height);
+
+    let mut last_dirty_y = None;
+    let mut scan_y = first_y;
+    while scan_y < end_y {
+        let h = strip_height.min(screen_height.saturating_sub(scan_y));
+        let band_rect = Rect::new(0, scan_y as i32, screen_width, h);
+        if band_intersects_dirty(&dirty_snapshot, band_rect) {
+            last_dirty_y = Some(scan_y);
+        }
+        scan_y = scan_y.saturating_add(h);
+    }
+    let Some(last_y) = last_dirty_y else {
+        return Ok(0);
+    };
+
+    flusher.wait_vsync()?;
+
+    let mut y = first_y;
+    let mut flushed = 0u32;
+    let mut use_a = true;
+    let mut in_flight = false;
+
+    while y <= last_y {
+        let h = strip_height.min(screen_height.saturating_sub(y));
+        let band_rect = Rect::new(0, y as i32, screen_width, h);
+        if band_intersects_dirty(&dirty_snapshot, band_rect) {
+            let is_last = y == last_y;
+            let active_buf: &mut [u16] = if use_a { buf_a } else { buf_b };
+            let mut strip = Rgb565StripFramebuffer::with_endian(
+                active_buf,
+                screen_width,
+                screen_height,
+                y,
+                h,
+                big_endian,
+            );
+            let Ok(()) = app.render_band(state, &mut strip, band_rect, is_last);
+            let px_len = (screen_width as usize)
+                .saturating_mul(h as usize)
+                .min(active_buf.len());
+            if in_flight {
+                flusher.wait_done()?;
+            }
+            if let Some(pixels) = active_buf.get(..px_len) {
+                flusher.start_band(band_rect, pixels)?;
+                in_flight = true;
+            }
+            flushed = flushed.saturating_add(1);
+            use_a = !use_a;
+        }
+        y = y.saturating_add(h);
+    }
+
+    if in_flight {
+        flusher.wait_done()?;
+    }
+    Ok(flushed)
+}
+
+/// Renders dirty horizontal RGB565 bands (little-endian) with VSync/TE sync and Ping-Pong double-buffering.
+///
+/// While DMA transmits band `N` from buffer A, the CPU rasterizes band `N + 1` into buffer B,
+/// then awaits `flusher.wait_done()` before kicking off band `N + 1`.
+#[allow(clippy::too_many_arguments)]
+pub fn render_rgb565_ping_pong_dirty<Root, Fonts, State, Msg, Flusher>(
+    app: &mut App<Root, Fonts>,
+    state: &State,
+    buf_a: &mut [u16],
+    buf_b: &mut [u16],
+    screen_width: u32,
+    screen_height: u32,
+    strip_height: u32,
+    flusher: &mut Flusher,
+) -> Result<u32, Flusher::Error>
+where
+    Root: Widget<State, Msg>,
+    Fonts: FontProvider,
+    Flusher: BandFlusher,
+{
+    render_rgb565_ping_pong_dirty_inner(
+        app,
+        state,
+        buf_a,
+        buf_b,
+        screen_width,
+        screen_height,
+        strip_height,
+        false,
+        flusher,
+    )
+}
+
+/// Renders dirty horizontal RGB565 bands in big-endian (wire-order SPI DMA) with VSync/TE sync and Ping-Pong double-buffering.
+#[allow(clippy::too_many_arguments)]
+pub fn render_rgb565_ping_pong_dirty_be<Root, Fonts, State, Msg, Flusher>(
+    app: &mut App<Root, Fonts>,
+    state: &State,
+    buf_a: &mut [u16],
+    buf_b: &mut [u16],
+    screen_width: u32,
+    screen_height: u32,
+    strip_height: u32,
+    flusher: &mut Flusher,
+) -> Result<u32, Flusher::Error>
+where
+    Root: Widget<State, Msg>,
+    Fonts: FontProvider,
+    Flusher: BandFlusher,
+{
+    render_rgb565_ping_pong_dirty_inner(
+        app,
+        state,
+        buf_a,
+        buf_b,
+        screen_width,
+        screen_height,
+        strip_height,
+        true,
+        flusher,
+    )
 }

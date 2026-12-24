@@ -46,7 +46,11 @@ impl Color {
     }
 
     /// Pure integer alpha blending: `alpha = 0` returns `bg`, `alpha = 255` returns `fg`.
+    ///
+    /// Uses the exact division-free `/ 255` identity `((x + 128) + ((x + 128) >> 8)) >> 8`,
+    /// bit-identical to `(x + 127) / 255` for all `0..=65025`.
     #[must_use]
+    #[inline]
     pub const fn blend(bg: Self, fg: Self, alpha: u8) -> Self {
         if alpha == 0 {
             return bg;
@@ -54,11 +58,11 @@ impl Color {
         if alpha == 255 {
             return Self::rgb(fg.r, fg.g, fg.b);
         }
-        let a = alpha as u16;
-        let inv = 255u16.saturating_sub(a);
-        let r = ((fg.r as u16 * a + bg.r as u16 * inv + 127) / 255) as u8;
-        let g = ((fg.g as u16 * a + bg.g as u16 * inv + 127) / 255) as u8;
-        let b = ((fg.b as u16 * a + bg.b as u16 * inv + 127) / 255) as u8;
+        let a = alpha as u32;
+        let inv = 255u32 - a;
+        let r = div255_round(fg.r as u32 * a + bg.r as u32 * inv);
+        let g = div255_round(fg.g as u32 * a + bg.g as u32 * inv);
+        let b = div255_round(fg.b as u32 * a + bg.b as u32 * inv);
         Self::rgb(r, g, b)
     }
 
@@ -84,12 +88,16 @@ impl Color {
         Rgb565::from_rgb8(self.r, self.g, self.b)
     }
 
-    /// Converts from 16-bit `Rgb565` back to `Color`.
+    /// Converts from 16-bit `Rgb565` back to `Color` using zero-division bit replication.
     #[must_use]
+    #[inline]
     pub const fn from_rgb565(c: Rgb565) -> Self {
-        let r = ((c.r5() as u16 * 255) / 31) as u8;
-        let g = ((c.g6() as u16 * 255) / 63) as u8;
-        let b = ((c.b5() as u16 * 255) / 31) as u8;
+        let r5 = c.r5();
+        let g6 = c.g6();
+        let b5 = c.b5();
+        let r = (r5 << 3) | (r5 >> 2);
+        let g = (g6 << 2) | (g6 >> 4);
+        let b = (b5 << 3) | (b5 >> 2);
         Self::rgb(r, g, b)
     }
 
@@ -199,5 +207,24 @@ impl Rgb565 {
 impl From<Rgb565> for Color {
     fn from(c: Rgb565) -> Self {
         Self::from_rgb565(c)
+    }
+}
+
+/// Exact division-free rounding division by `255` for `x <= 65025`.
+#[inline]
+pub(crate) const fn div255_round(x: u32) -> u8 {
+    let t = x + 128;
+    ((t + (t >> 8)) >> 8) as u8
+}
+
+/// Exact division-free alpha multiplication `(a * b + 127) / 255`.
+#[inline]
+pub(crate) const fn mul_alpha_fast(a: u8, b: u8) -> u8 {
+    if b == 255 {
+        a
+    } else if a == 255 {
+        b
+    } else {
+        div255_round((a as u32) * (b as u32))
     }
 }

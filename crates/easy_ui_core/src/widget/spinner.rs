@@ -1,15 +1,15 @@
-//! Animated circular loading `Spinner` widget (pure integer SDF, zero floating-point math, `no_std`).
+//! Animated circular loading `Spinner` widget (narrow-band integer SDF + `fast-shapes` mode, zero floating-point math, `no_std`).
 
 use crate::color::Color;
-use crate::geometry::{Point, Rect, Size};
+use crate::geometry::{CompactRect, Point, Rect, Size};
 use crate::input::{EventResult, UiEvent};
 use crate::layout::{EventCtx, LayoutCtx, RenderCtx};
-use crate::render::{Renderer, render_box};
+use crate::render::{DirtyRegion, Renderer, render_box};
 use crate::style::{Style, StyleRef, Styled};
 use crate::theme::ColorToken;
 use crate::widget::traits::Widget;
 
-/// Smooth rotating arc loading indicator (`Spinner`, supports `.static_style(&'static Style)`).
+/// Smooth rotating arc loading indicator (`Spinner`, supports `.static_style(&'static Style)` and localized dirty-rect ticks).
 pub struct Spinner<S: StyleRef = Style> {
     thickness: u16,
     arc_deg: u16,
@@ -17,6 +17,7 @@ pub struct Spinner<S: StyleRef = Style> {
     angle_mdeg: u32,
     color: Option<Color>,
     track_color: Option<Color>,
+    last_rect: CompactRect,
     style: S,
 }
 
@@ -31,6 +32,7 @@ impl Spinner<Style> {
             angle_mdeg: 0,
             color: None,
             track_color: None,
+            last_rect: CompactRect::ZERO,
             style: Style::new(),
         }
     }
@@ -47,6 +49,7 @@ impl<S: StyleRef> Spinner<S> {
             angle_mdeg: self.angle_mdeg,
             color: self.color,
             track_color: self.track_color,
+            last_rect: self.last_rect,
             style,
         }
     }
@@ -146,6 +149,11 @@ impl<State, Msg, S: StyleRef> Widget<State, Msg> for Spinner<S> {
         rect: Rect,
         ctx: &mut RenderCtx<'_, '_, R>,
     ) -> Result<(), R::Error> {
+        self.last_rect = CompactRect::from_rect(rect);
+        let clip = ctx.renderer.raster_clip();
+        if rect.intersect(clip).is_empty() {
+            return Ok(());
+        }
         let content = render_box(ctx.renderer, rect, self.style.as_style(), ctx.theme)?;
         let side = content.size.width.min(content.size.height);
         if side < 6 {
@@ -157,6 +165,18 @@ impl<State, Msg, S: StyleRef> Widget<State, Msg> for Spinner<S> {
         let cx = content.left().saturating_add((content.size.width / 2) as i32);
         let cy = content.top().saturating_add((content.size.height / 2) as i32);
 
+        let min_y = cy.saturating_sub(r_out).max(clip.top());
+        let max_y = cy
+            .saturating_add(r_out.saturating_sub(1))
+            .min(clip.bottom().saturating_sub(1));
+        let min_x = cx.saturating_sub(r_out).max(clip.left());
+        let max_x = cx
+            .saturating_add(r_out.saturating_sub(1))
+            .min(clip.right().saturating_sub(1));
+        if min_y > max_y || min_x > max_x {
+            return Ok(());
+        }
+
         let active_col = self
             .color
             .unwrap_or_else(|| ctx.theme.color(ColorToken::Primary));
@@ -167,33 +187,105 @@ impl<State, Msg, S: StyleRef> Widget<State, Msg> for Spinner<S> {
         let start_deg = ((self.angle_mdeg / 1000) % 360) as u16;
         let sweep_deg = self.arc_deg.clamp(10, 350);
 
-        let r_out_fp = r_out.saturating_mul(256);
-        let r_in_fp = r_in.saturating_mul(256);
+        #[cfg(feature = "fast-shapes")]
+        {
+            let outer_sq = (r_out * 2) * (r_out * 2);
+            let inner_sq = (r_in * 2) * (r_in * 2);
+            for py in min_y..=max_y {
+                let dy = py.saturating_sub(cy);
+                let sy = dy.saturating_mul(2).saturating_add(1);
+                let sy_sq = sy.saturating_mul(sy);
+                for px in min_x..=max_x {
+                    let dx = px.saturating_sub(cx);
+                    let sx = dx.saturating_mul(2).saturating_add(1);
+                    let d_sq = sx.saturating_mul(sx).saturating_add(sy_sq);
+                    if d_sq > outer_sq || d_sq < inner_sq {
+                        continue;
+                    }
+                    let deg = clockwise_deg_from_top(dx, dy);
+                    let rel = (deg + 360 - start_deg) % 360;
+                    let col = if rel <= sweep_deg {
+                        active_col
+                    } else {
+                        track_col
+                    };
+                    ctx.renderer.draw_pixel(Point::new(px, py), col)?;
+                }
+            }
+        }
 
-        for dy in -r_out..r_out {
-            let py = dy.saturating_mul(256).saturating_add(128) as i64;
-            let py_sq = py * py;
-            for dx in -r_out..r_out {
-                let px = dx.saturating_mul(256).saturating_add(128) as i64;
-                let dist = ((px * px + py_sq) as u64).isqrt() as i32;
-                let outer_a = 128i32.saturating_sub(dist.saturating_sub(r_out_fp)).clamp(0, 255);
-                if outer_a == 0 {
+        #[cfg(not(feature = "fast-shapes"))]
+        {
+            let r_out_fp = r_out.saturating_mul(256);
+            let r_in_fp = r_in.saturating_mul(256);
+            let outer_lim = i64::from(r_out_fp) + 128;
+            let outer_lim_sq = (outer_lim * outer_lim) as u64;
+            let inner_lim = (i64::from(r_in_fp) - 128).max(0);
+            let inner_lim_sq = (inner_lim * inner_lim) as u64;
+            let solid_out = (i64::from(r_out_fp) - 127).max(0);
+            let solid_out_sq = (solid_out * solid_out) as u64;
+            let solid_in = i64::from(r_in_fp) + 127;
+            let solid_in_sq = (solid_in * solid_in) as u64;
+
+            for py in min_y..=max_y {
+                let dy = py.saturating_sub(cy);
+                let sy = i64::from(dy.saturating_mul(256).saturating_add(128));
+                let sy_sq = (sy * sy) as u64;
+                if sy_sq >= outer_lim_sq {
                     continue;
                 }
-                let inner_a = 128i32.saturating_sub(dist.saturating_sub(r_in_fp)).clamp(0, 255);
-                let ring_a = outer_a.saturating_sub(inner_a) as u8;
-                if ring_a == 0 {
-                    continue;
+                for px in min_x..=max_x {
+                    let dx = px.saturating_sub(cx);
+                    let sx = i64::from(dx.saturating_mul(256).saturating_add(128));
+                    let dist_sq = (sx * sx) as u64 + sy_sq;
+                    if dist_sq >= outer_lim_sq || dist_sq <= inner_lim_sq {
+                        continue;
+                    }
+
+                    // Fast solid ring interior: guaranteed alpha == 255, zero isqrt, zero blend
+                    if dist_sq <= solid_out_sq && dist_sq >= solid_in_sq {
+                        let deg = clockwise_deg_from_top(dx, dy);
+                        let rel = (deg + 360 - start_deg) % 360;
+                        let col = if rel <= sweep_deg {
+                            active_col
+                        } else {
+                            track_col
+                        };
+                        ctx.renderer.draw_pixel(Point::new(px, py), col)?;
+                        continue;
+                    }
+
+                    let dist = if dist_sq <= u64::from(u32::MAX) {
+                        (dist_sq as u32).isqrt() as i32
+                    } else {
+                        dist_sq.isqrt() as i32
+                    };
+                    let outer_a = 128i32
+                        .saturating_sub(dist.saturating_sub(r_out_fp))
+                        .clamp(0, 255);
+                    if outer_a == 0 {
+                        continue;
+                    }
+                    let inner_a = 128i32
+                        .saturating_sub(dist.saturating_sub(r_in_fp))
+                        .clamp(0, 255);
+                    let ring_a = outer_a.saturating_sub(inner_a) as u8;
+                    if ring_a == 0 {
+                        continue;
+                    }
+                    let deg = clockwise_deg_from_top(dx, dy);
+                    let rel = (deg + 360 - start_deg) % 360;
+                    let col = if rel <= sweep_deg {
+                        active_col
+                    } else {
+                        track_col
+                    };
+                    if ring_a == 255 {
+                        ctx.renderer.draw_pixel(Point::new(px, py), col)?;
+                    } else {
+                        ctx.renderer.blend_pixel(Point::new(px, py), col, ring_a)?;
+                    }
                 }
-                let deg = clockwise_deg_from_top(dx, dy);
-                let rel = (deg + 360 - start_deg) % 360;
-                let col = if rel <= sweep_deg {
-                    active_col
-                } else {
-                    track_col
-                };
-                ctx.renderer
-                    .blend_pixel(Point::new(cx + dx, cy + dy), col, ring_a)?;
             }
         }
         Ok(())
@@ -216,5 +308,26 @@ impl<State, Msg, S: StyleRef> Widget<State, Msg> for Spinner<S> {
         let delta_mdeg = dt_ms.saturating_mul(u32::from(self.speed_deg_per_sec));
         self.angle_mdeg = (self.angle_mdeg.saturating_add(delta_mdeg)) % 360_000;
         true
+    }
+
+    fn tick_dirty(&mut self, dt_ms: u32, dirty: &mut DirtyRegion<8>) -> bool {
+        if <Self as Widget<State, Msg>>::tick(self, dt_ms) {
+            if self.last_rect.is_empty() {
+                dirty.mark_full();
+            } else {
+                dirty.mark_rect(self.last_rect.to_rect());
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn next_tick_in_ms(&self) -> Option<u32> {
+        if self.speed_deg_per_sec > 0 {
+            Some(16)
+        } else {
+            None
+        }
     }
 }

@@ -3,15 +3,14 @@
 
 use crate::anim::{Animated, Easing};
 use crate::color::Color;
-use crate::geometry::{Px, Rect, Size};
-use crate::impl_styled;
+use crate::geometry::{CompactRect, Px, Rect, Size};
 use crate::input::{EventResult, NavEvent, PointerEvent, UiEvent};
 use crate::layout::{EditNavAction, EventCtx, LayoutCtx, RenderCtx};
-use crate::render::{Renderer, render_box};
-use crate::style::Style;
+use crate::render::{DirtyRegion, Renderer, render_box};
+use crate::style::{Style, StyleRef, Styled};
 use crate::theme::ColorToken;
 use crate::widget::children::{ChildPair, EmptyChildren};
-use crate::widget::traits::Widget;
+use crate::widget::traits::{Widget, min_opt_ms};
 
 /// Static heterogeneous child collection trait for `Carousel` (supports random index access for painter's-algorithm depth sorting).
 pub trait CarouselItems<State, Msg> {
@@ -42,6 +41,12 @@ pub trait CarouselItems<State, Msg> {
 
     /// Advances animations inside all child cards.
     fn tick_items(&mut self, dt_ms: u32) -> bool;
+
+    /// Advances animations inside all child cards with fine-grained dirty reporting.
+    fn tick_items_dirty(&mut self, dt_ms: u32, dirty: &mut DirtyRegion<8>) -> bool;
+
+    /// Returns earliest wakeup timer across all child cards.
+    fn next_tick_items_ms(&self) -> Option<u32>;
 
     /// Forwards the second-pass overlay render to all child cards.
     fn render_items_overlay<R: Renderer>(
@@ -93,6 +98,14 @@ impl<State, Msg> CarouselItems<State, Msg> for EmptyChildren {
 
     fn tick_items(&mut self, _dt_ms: u32) -> bool {
         false
+    }
+
+    fn tick_items_dirty(&mut self, _dt_ms: u32, _dirty: &mut DirtyRegion<8>) -> bool {
+        false
+    }
+
+    fn next_tick_items_ms(&self) -> Option<u32> {
+        None
     }
 
     fn render_items_overlay<R: Renderer>(
@@ -176,6 +189,16 @@ where
         a || b
     }
 
+    fn tick_items_dirty(&mut self, dt_ms: u32, dirty: &mut DirtyRegion<8>) -> bool {
+        let a = self.head.tick_items_dirty(dt_ms, dirty);
+        let b = self.tail.tick_dirty(dt_ms, dirty);
+        a || b
+    }
+
+    fn next_tick_items_ms(&self) -> Option<u32> {
+        min_opt_ms(self.head.next_tick_items_ms(), self.tail.next_tick_in_ms())
+    }
+
     fn render_items_overlay<R: Renderer>(
         &mut self,
         state: &State,
@@ -255,6 +278,24 @@ macro_rules! impl_carousel_tuple {
                 active
             }
 
+            fn tick_items_dirty(&mut self, dt_ms: u32, dirty: &mut DirtyRegion<8>) -> bool {
+                let mut active = false;
+                $(
+                    if self.$idx.tick_dirty(dt_ms, dirty) {
+                        active = true;
+                    }
+                )+
+                active
+            }
+
+            fn next_tick_items_ms(&self) -> Option<u32> {
+                let mut next = None;
+                $(
+                    next = min_opt_ms(next, self.$idx.next_tick_in_ms());
+                )+
+                next
+            }
+
             fn render_items_overlay<R: Renderer>(
                 &mut self,
                 state: &State,
@@ -297,11 +338,11 @@ impl_carousel_tuple!(10 => (0, W0), (1, W1), (2, W2), (3, W3), (4, W4), (5, W5),
 impl_carousel_tuple!(11 => (0, W0), (1, W1), (2, W2), (3, W3), (4, W4), (5, W5), (6, W6), (7, W7), (8, W8), (9, W9), (10, W10));
 impl_carousel_tuple!(12 => (0, W0), (1, W1), (2, W2), (3, W3), (4, W4), (5, W5), (6, W6), (7, W7), (8, W8), (9, W9), (10, W10), (11, W11));
 
-/// Generic magnetic scaling and fading carousel container.
+/// Generic magnetic scaling and fading carousel container (supports `.static_style(&'static Style)`).
 ///
 /// Holds arbitrary `Widget` children (such as `Column`, `Image`, `RingGauge`, `Switch`, or `Button`)
 /// and handles horizontal dragging, snap-to-center easing, dynamic scaling, and `push_opacity` fading.
-pub struct Carousel<State, Msg, Items = EmptyChildren> {
+pub struct Carousel<State, Msg, Items = EmptyChildren, S: StyleRef = Style> {
     items: Items,
     card_w: u16,
     card_h: u16,
@@ -315,12 +356,13 @@ pub struct Carousel<State, Msg, Items = EmptyChildren> {
     on_change_state: Option<fn(&mut State, usize)>,
     on_activate: Option<fn(usize) -> Msg>,
     pos_fp: Animated<i32>,
+    last_rect: CompactRect,
     dragging: bool,
     drag_start_fp: i32,
-    style: Style,
+    style: S,
 }
 
-impl<State, Msg> Carousel<State, Msg, EmptyChildren> {
+impl<State, Msg> Carousel<State, Msg, EmptyChildren, Style> {
     /// Creates an empty magnetic carousel container (add children via `.child(...)` or `.children((...))`).
     #[must_use]
     pub const fn new() -> Self {
@@ -338,6 +380,7 @@ impl<State, Msg> Carousel<State, Msg, EmptyChildren> {
             on_change_state: None,
             on_activate: None,
             pos_fp: Animated::new(0, 260, Easing::EaseOutCubic),
+            last_rect: CompactRect::ZERO,
             dragging: false,
             drag_start_fp: 0,
             style: Style::new(),
@@ -345,16 +388,43 @@ impl<State, Msg> Carousel<State, Msg, EmptyChildren> {
     }
 }
 
-impl<State, Msg> Default for Carousel<State, Msg, EmptyChildren> {
+impl<State, Msg> Default for Carousel<State, Msg, EmptyChildren, Style> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<State, Msg, Items> Carousel<State, Msg, Items> {
+impl<State, Msg, Items, S: StyleRef> Carousel<State, Msg, Items, S> {
+    /// Replaces this carousel's style with a Flash-resident `&'static Style` pointer.
+    #[must_use]
+    pub fn static_style(
+        self,
+        style: &'static Style,
+    ) -> Carousel<State, Msg, Items, &'static Style> {
+        Carousel {
+            items: self.items,
+            card_w: self.card_w,
+            card_h: self.card_h,
+            slot_step: self.slot_step,
+            side_scale_permille: self.side_scale_permille,
+            side_opacity: self.side_opacity,
+            show_dots: self.show_dots,
+            direct_nav: self.direct_nav,
+            loop_scroll: self.loop_scroll,
+            on_change: self.on_change,
+            on_change_state: self.on_change_state,
+            on_activate: self.on_activate,
+            pos_fp: self.pos_fp,
+            last_rect: self.last_rect,
+            dragging: self.dragging,
+            drag_start_fp: self.drag_start_fp,
+            style,
+        }
+    }
+
     /// Appends a child card widget (compile-time static composition, zero heap allocation).
     #[must_use]
-    pub fn child<W>(self, widget: W) -> Carousel<State, Msg, ChildPair<Items, W>> {
+    pub fn child<W>(self, widget: W) -> Carousel<State, Msg, ChildPair<Items, W>, S> {
         Carousel {
             items: ChildPair {
                 head: self.items,
@@ -372,6 +442,7 @@ impl<State, Msg, Items> Carousel<State, Msg, Items> {
             on_change_state: self.on_change_state,
             on_activate: self.on_activate,
             pos_fp: self.pos_fp,
+            last_rect: self.last_rect,
             dragging: self.dragging,
             drag_start_fp: self.drag_start_fp,
             style: self.style,
@@ -380,7 +451,7 @@ impl<State, Msg, Items> Carousel<State, Msg, Items> {
 
     /// Sets a tuple of 1–12 heterogeneous child widgets (e.g., `.children((card1, card2, card3))`).
     #[must_use]
-    pub fn children<T>(self, items: T) -> Carousel<State, Msg, T> {
+    pub fn children<T>(self, items: T) -> Carousel<State, Msg, T, S> {
         Carousel {
             items,
             card_w: self.card_w,
@@ -395,6 +466,7 @@ impl<State, Msg, Items> Carousel<State, Msg, Items> {
             on_change_state: self.on_change_state,
             on_activate: self.on_activate,
             pos_fp: self.pos_fp,
+            last_rect: self.last_rect,
             dragging: self.dragging,
             drag_start_fp: self.drag_start_fp,
             style: self.style,
@@ -528,7 +600,7 @@ impl<State, Msg, Items> Carousel<State, Msg, Items> {
     }
 }
 
-impl<State, Msg, Items: CarouselItems<State, Msg>> Carousel<State, Msg, Items> {
+impl<State, Msg, Items: CarouselItems<State, Msg>, S: StyleRef> Carousel<State, Msg, Items, S> {
     fn max_fp(&self) -> i32 {
         (self.items.item_count().saturating_sub(1) as i32).saturating_mul(1000)
     }
@@ -577,32 +649,43 @@ impl<State, Msg, Items: CarouselItems<State, Msg>> Carousel<State, Msg, Items> {
     }
 }
 
-impl_styled!(Carousel<State, Msg, Items>, style);
+impl<State, Msg, Items> Styled for Carousel<State, Msg, Items, Style> {
+    #[inline]
+    fn style_mut(&mut self) -> &mut Style {
+        &mut self.style
+    }
 
-impl<State, Msg, Items> Widget<State, Msg> for Carousel<State, Msg, Items>
+    #[inline]
+    fn style_ref(&self) -> &Style {
+        &self.style
+    }
+}
+
+impl<State, Msg, Items, S: StyleRef> Widget<State, Msg> for Carousel<State, Msg, Items, S>
 where
     Items: CarouselItems<State, Msg>,
 {
     fn widget_style(&self) -> &Style {
-        &self.style
+        self.style.as_style()
     }
 
     fn measure(&self, _state: &State, available: Size, _ctx: &LayoutCtx<'_>) -> Size {
+        let style = self.style.as_style();
         let dots_h = if self.show_dots { 22u32 } else { 0u32 };
         let default_h = u32::from(self.card_h)
             .saturating_add(dots_h)
-            .saturating_add(self.style.padding.vertical());
+            .saturating_add(style.padding.vertical());
         Size::new(
-            self.style
+            style
                 .width
                 .resolve(available.width)
                 .unwrap_or(available.width),
-            self.style.height.resolve(available.height).unwrap_or(default_h),
+            style.height.resolve(available.height).unwrap_or(default_h),
         )
     }
 
     fn focus_count(&self, state: &State) -> usize {
-        if self.style.disabled == Some(true) || self.items.item_count() == 0 {
+        if self.style.as_style().disabled == Some(true) || self.items.item_count() == 0 {
             return 0;
         }
         let active = self.active_index();
@@ -620,13 +703,15 @@ where
         rect: Rect,
         ctx: &mut RenderCtx<'_, '_, R>,
     ) -> Result<(), R::Error> {
-        let inherited = ctx.inherited.inherit(&self.style);
+        let style = *self.style.as_style();
+        self.last_rect = CompactRect::from_rect(rect);
+        let inherited = ctx.inherited.inherit(&style);
         let count = self.items.item_count();
         if !inherited.disabled && count > 0 && !self.direct_nav {
             let _ = ctx.next_focus_slot(rect);
         }
 
-        let content = render_box(ctx.renderer, rect, &self.style, ctx.theme)?;
+        let content = render_box(ctx.renderer, rect, &style, ctx.theme)?;
         if count == 0 || content.is_empty() {
             return Ok(());
         }
@@ -697,7 +782,8 @@ where
         event: UiEvent,
         ctx: &mut EventCtx<'_>,
     ) -> EventResult<Msg> {
-        let inherited = ctx.inherited.inherit(&self.style);
+        let style = *self.style.as_style();
+        let inherited = ctx.inherited.inherit(&style);
         let count = self.items.item_count();
         if inherited.disabled || count == 0 {
             return EventResult::Ignored;
@@ -707,7 +793,7 @@ where
         } else {
             ctx.next_focus_slot()
         };
-        let content = rect.inset(self.style.padding);
+        let content = rect.inset(style.padding);
         let cur_fp = self.pos_fp.current();
         let active_idx = self.active_index();
         let (active_rect, _, _) = self.calc_card_geometry(content, active_idx, count, cur_fp);
@@ -839,6 +925,33 @@ where
         a || b
     }
 
+    fn tick_dirty(&mut self, dt_ms: u32, dirty: &mut DirtyRegion<8>) -> bool {
+        let a = self.pos_fp.tick(dt_ms);
+        if self.loop_scroll && !self.dragging && !a && self.pos_fp.current() == self.pos_fp.target() {
+            let count = self.items.item_count();
+            if count > 1 {
+                let total_fp = (count as i32).saturating_mul(1000);
+                let cur = self.pos_fp.current();
+                if cur < 0 || cur >= total_fp {
+                    self.pos_fp.snap(cur.rem_euclid(total_fp));
+                }
+            }
+        }
+        if a {
+            if self.last_rect.is_empty() {
+                dirty.mark_full();
+            } else {
+                dirty.mark_rect(self.last_rect.to_rect());
+            }
+        }
+        let b = self.items.tick_items_dirty(dt_ms, dirty);
+        a || b
+    }
+
+    fn next_tick_in_ms(&self) -> Option<u32> {
+        min_opt_ms(self.pos_fp.next_tick_in_ms(), self.items.next_tick_items_ms())
+    }
+
     fn render_overlay<R: Renderer>(
         &mut self,
         state: &State,
@@ -863,7 +976,7 @@ where
         }
 
         if self.direct_nav
-            && self.style.disabled != Some(true)
+            && self.style.as_style().disabled != Some(true)
             && !ctx.focus.is_editing()
             && self.items.item_count() > 0
         {

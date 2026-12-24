@@ -4,4 +4,4 @@ mod context;
 mod scroll;
 
 pub use context::{EditNavAction, EventCtx, FlexDirection, LayoutCtx, RenderCtx};
-pub use scroll::ScrollState;
+pub use scroll::{NoScroll, ScrollSlot, ScrollState};

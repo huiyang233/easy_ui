@@ -23,7 +23,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use easy_ui_core::render::EUF_MAGIC;
+use easy_ui_core::render::{EUF_MAGIC, EUF2_MAGIC};
 use fontdue::{Font, FontSettings};
 
 /// Common embedded UI Chinese characters and punctuation preset (covers high-frequency terms for network, settings, battery, Bluetooth, confirmation, status, etc.).
@@ -39,6 +39,7 @@ struct CliArgs {
     collection_index: u32,
     gamma: f32,
     mono: bool,
+    v2: bool,
     scan_dirs: Vec<PathBuf>,
     presets: Vec<String>,
     extra_chars: String,
@@ -53,6 +54,7 @@ fn parse_args() -> Result<CliArgs, String> {
     let mut collection_index = 0u32;
     let mut gamma = 1.0f32;
     let mut mono = false;
+    let mut v2 = false;
     let mut scan_dirs = Vec::new();
     let mut presets = Vec::new();
     let mut extra_chars = String::new();
@@ -86,6 +88,17 @@ fn parse_args() -> Result<CliArgs, String> {
             "--mono" => {
                 mono = true;
             }
+            "--v2" => {
+                v2 = true;
+            }
+            "--format" => {
+                let val = args.next().ok_or("Missing value for --format")?;
+                match val.as_str() {
+                    "v1" | "euf1" => v2 = false,
+                    "v2" | "euf2" => v2 = true,
+                    other => return Err(format!("Unknown --format `{other}` (use v1 or v2)")),
+                }
+            }
             "--scan-dir" => {
                 let val = args.next().ok_or("Missing value for --scan-dir")?;
                 scan_dirs.push(PathBuf::from(val));
@@ -104,7 +117,7 @@ fn parse_args() -> Result<CliArgs, String> {
             }
             "--help" | "-h" => {
                 return Err(
-                    "Usage: easy_ui_fontgen --ttf <font> --out <out.euf> [--size 16] [--gamma 0.55] [--mono] [--index 0] [--preset ascii|common] [--scan-dir <dir>] [--chars <str>] [--chars-file <file>]"
+                    "Usage: easy_ui_fontgen --ttf <font> --out <out.euf> [--size 16] [--gamma 0.55] [--mono] [--v2|--format v1|v2] [--index 0] [--preset ascii|common] [--scan-dir <dir>] [--chars <str>] [--chars-file <file>]"
                         .to_string(),
                 );
             }
@@ -122,6 +135,7 @@ fn parse_args() -> Result<CliArgs, String> {
         collection_index,
         gamma,
         mono,
+        v2,
         scan_dirs,
         presets,
         extra_chars,
@@ -282,19 +296,46 @@ fn run() -> Result<(), String> {
     }
 
     let mut output = Vec::new();
-    output.extend_from_slice(EUF_MAGIC);
+    let magic = if cli.v2 { EUF2_MAGIC } else { EUF_MAGIC };
+    output.extend_from_slice(magic);
     output.extend_from_slice(&line_height.to_le_bytes());
     output.extend_from_slice(&(entries.len() as u32).to_le_bytes());
     output.extend_from_slice(&0u16.to_le_bytes());
 
-    for (cp, w, h, adv, ox, oy, off) in &entries {
-        output.extend_from_slice(&cp.to_le_bytes());
-        output.extend_from_slice(&w.to_le_bytes());
-        output.extend_from_slice(&h.to_le_bytes());
-        output.extend_from_slice(&adv.to_le_bytes());
-        output.extend_from_slice(&ox.to_le_bytes());
-        output.extend_from_slice(&oy.to_le_bytes());
-        output.extend_from_slice(&off.to_le_bytes());
+    if cli.v2 {
+        for (cp, w, h, adv, ox, oy, off) in &entries {
+            if *w > u16::from(u8::MAX)
+                || *h > u16::from(u8::MAX)
+                || *adv > u16::from(u8::MAX)
+                || *ox < i16::from(i8::MIN)
+                || *ox > i16::from(i8::MAX)
+                || *oy < i16::from(i8::MIN)
+                || *oy > i16::from(i8::MAX)
+                || *off > 0x00FF_FFFF
+            {
+                return Err(format!(
+                    "Glyph U+{cp:04X} exceeds EUF2 compact range (w={w}, h={h}, adv={adv}, ox={ox}, oy={oy}, off={off}); use --format v1"
+                ));
+            }
+            output.extend_from_slice(&cp.to_le_bytes());
+            output.push(*w as u8);
+            output.push(*h as u8);
+            output.push(*adv as u8);
+            output.push((*ox as i8) as u8);
+            output.push((*oy as i8) as u8);
+            let off_bytes = off.to_le_bytes();
+            output.extend_from_slice(&off_bytes[..3]);
+        }
+    } else {
+        for (cp, w, h, adv, ox, oy, off) in &entries {
+            output.extend_from_slice(&cp.to_le_bytes());
+            output.extend_from_slice(&w.to_le_bytes());
+            output.extend_from_slice(&h.to_le_bytes());
+            output.extend_from_slice(&adv.to_le_bytes());
+            output.extend_from_slice(&ox.to_le_bytes());
+            output.extend_from_slice(&oy.to_le_bytes());
+            output.extend_from_slice(&off.to_le_bytes());
+        }
     }
     output.extend_from_slice(&data_pool);
 

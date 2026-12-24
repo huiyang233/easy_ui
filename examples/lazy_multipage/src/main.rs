@@ -173,7 +173,7 @@ type SensorsPage = Flex<(
 
 type AboutPage = Flex<(
     Flex<(Button<'static, DeviceState, Msg>, Label<'static>)>,
-    Flex<(Label<'static>, Divider, Label<'static>, Label<'static>)>,
+    Flex<(Label<'static>, Divider, Label<'static>, MarqueeLabel<'static>)>,
 )>;
 
 // One-line zero-dependency declarative macro: automatically implements `Widget<DeviceState, Msg>` for the 5-page enum

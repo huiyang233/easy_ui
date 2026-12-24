@@ -40,6 +40,13 @@ impl InputMapper<DefaultKey> for DefaultInputMapper {
                     None
                 }
             }
+            RawInput::EncoderButton(state) => {
+                if state == KeyState::Down {
+                    Some(UiEvent::Nav(NavEvent::Confirm))
+                } else {
+                    None
+                }
+            }
             RawInput::Key { code, state } => {
                 if state != KeyState::Down {
                     return None;

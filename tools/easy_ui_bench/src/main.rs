@@ -28,7 +28,10 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
+use easy_ui_core::input::FocusManager;
 use easy_ui_core::prelude::*;
+use easy_ui_core::render::ClipStack;
+use easy_ui_core::widget::EmptyChildren;
 use easy_ui_soft::{Rgb32Framebuffer, Rgb565Framebuffer, render_rgb565_strips};
 
 const DEFAULT_WARMUP: usize = 6;
@@ -420,6 +423,79 @@ fn bench_primitives(cfg: &CliConfig, results: &mut Vec<TimingResult>) {
         }
         black_box(fb32.dirty_rect());
     }));
+
+    // 7. RGB565 1:1 64x64 image blit across 8 horizontal strips (30px each)
+    let mut img_bytes = vec![0u8; 64 * 64 * 2];
+    for (i, chunk) in img_bytes.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+        let px = Rgb565::from_rgb8(((i * 5) & 0xFF) as u8, ((i * 3) & 0xFF) as u8, 200).0;
+        *chunk = px.to_be_bytes();
+    }
+    let img_data = ImageData::from_rgb565(64, 64, &img_bytes);
+    let mut img_app = App::new(
+        Column::new()
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .cross_align(CrossAlign::Center)
+            .main_align(MainAlign::Center)
+            .children((Image::new(img_data).fit(ImageFit::Original).size(64.px(), 64.px()),)),
+        Theme::dark(),
+    );
+    let img_state = BenchState::new(4);
+    let mut img_strip = vec![0u16; 240 * 30];
+    results.push(measure("prim_rgb565_image_64x64_8strip", 20, cfg, || {
+        img_app.mark_dirty();
+        let mut checksum = 0u32;
+        let _: Result<(), Infallible> =
+            render_rgb565_strips::<_, _, BenchState, BenchMsg, _, Infallible>(
+                &mut img_app,
+                &img_state,
+                &mut img_strip,
+                240,
+                240,
+                30,
+                |_r, px| {
+                    checksum = checksum.wrapping_add(u32::from(px.first().copied().unwrap_or(0)));
+                    Ok(())
+                },
+            );
+        black_box(checksum);
+    }));
+
+    // 8. RGB565 translucent Modal backdrop (240x240 alpha overlay)
+    let mut modal_app = App::new(
+        Modal::new(
+            Column::new()
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .children((Label::new("Background"),)),
+            |_s: &BenchState| true,
+        ),
+        Theme::dark(),
+    );
+    results.push(measure("prim_rgb565_modal_240x240", 15, cfg, || {
+        fb565.clear_dirty();
+        modal_app.mark_dirty();
+        let _ = modal_app.render_dirty::<BenchState, BenchMsg, _>(&img_state, &mut fb565);
+        black_box(fb565.dirty_rect());
+    }));
+
+    // 9. RGB565 Spinner (36x36 rotating arc)
+    let mut spinner_app = App::new(
+        Column::new()
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .cross_align(CrossAlign::Center)
+            .main_align(MainAlign::Center)
+            .children((Spinner::new().size(36.px(), 36.px()),)),
+        Theme::dark(),
+    );
+    results.push(measure("prim_rgb565_spinner_36x36", 30, cfg, || {
+        fb565.clear_dirty();
+        let _ = spinner_app.tick::<BenchState, BenchMsg>(16);
+        spinner_app.mark_dirty();
+        let _ = spinner_app.render_dirty::<BenchState, BenchMsg, _>(&img_state, &mut fb565);
+        black_box(fb565.dirty_rect());
+    }));
 }
 
 fn bench_layout_and_text(cfg: &CliConfig, results: &mut Vec<TimingResult>) {
@@ -721,6 +797,35 @@ fn collect_ram_footprints() -> Vec<RamResult> {
         RamResult {
             name: "ram_ring_gauge",
             bytes: size_of::<RingGauge<'static, BenchState>>(),
+        },
+        RamResult {
+            name: "ram_flex_empty",
+            bytes: size_of::<Flex<EmptyChildren, Style>>(),
+        },
+        RamResult {
+            name: "ram_flex_2child_static",
+            bytes: size_of::<
+                Flex<
+                    (Label<'static, &'static Style>, Label<'static, &'static Style>),
+                    &'static Style,
+                >,
+            >(),
+        },
+        RamResult {
+            name: "ram_euf_font",
+            bytes: size_of::<EufFont<'static>>(),
+        },
+        RamResult {
+            name: "ram_dirty_region",
+            bytes: size_of::<DirtyRegion<8>>(),
+        },
+        RamResult {
+            name: "ram_focus_manager",
+            bytes: size_of::<FocusManager>(),
+        },
+        RamResult {
+            name: "ram_clip_stack",
+            bytes: size_of::<ClipStack<16>>(),
         },
         RamResult {
             name: "ram_dashboard_app",

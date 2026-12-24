@@ -6,9 +6,9 @@ use crate::geometry::{Rect, Size};
 use crate::input::{EventResult, UiEvent};
 use crate::layout::{EventCtx, LayoutCtx, RenderCtx};
 use crate::nav::transition::{PageTransition, TransitionState};
-use crate::render::Renderer;
-use crate::style::{Style, Styled};
-use crate::widget::Widget;
+use crate::render::{DirtyRegion, Renderer};
+use crate::style::{Style, StyleRef, Styled};
+use crate::widget::traits::{Widget, min_opt_ms};
 
 /// Empty page list marker.
 #[derive(Clone, Copy, Debug, Default)]
@@ -74,6 +74,12 @@ pub trait PageList<State, Msg, R: Copy + PartialEq> {
 
     /// Advances internal animations across all pages.
     fn tick_all(&mut self, dt_ms: u32) -> bool;
+
+    /// Advances internal animations across all pages with fine-grained dirty reporting.
+    fn tick_all_dirty(&mut self, dt_ms: u32, dirty: &mut DirtyRegion<8>) -> bool;
+
+    /// Returns earliest wakeup timer across all pages.
+    fn next_tick_all_ms(&self) -> Option<u32>;
 }
 
 impl<State, Msg, R: Copy + PartialEq> PageList<State, Msg, R> for EmptyPages {
@@ -135,6 +141,14 @@ impl<State, Msg, R: Copy + PartialEq> PageList<State, Msg, R> for EmptyPages {
 
     fn tick_all(&mut self, _dt_ms: u32) -> bool {
         false
+    }
+
+    fn tick_all_dirty(&mut self, _dt_ms: u32, _dirty: &mut DirtyRegion<8>) -> bool {
+        false
+    }
+
+    fn next_tick_all_ms(&self) -> Option<u32> {
+        None
     }
 }
 
@@ -231,21 +245,38 @@ where
         let b = self.page.tick(dt_ms);
         a || b
     }
+
+    fn tick_all_dirty(&mut self, dt_ms: u32, dirty: &mut DirtyRegion<8>) -> bool {
+        let a = self.head.tick_all_dirty(dt_ms, dirty);
+        let b = self.page.tick_dirty(dt_ms, dirty);
+        a || b
+    }
+
+    fn next_tick_all_ms(&self) -> Option<u32> {
+        min_opt_ms(self.head.next_tick_all_ms(), self.page.next_tick_in_ms())
+    }
 }
 
-/// Strongly typed multi-page router container (`push` resets focus to 0; `pop` restores the previous page's focus).
-pub struct Router<State, R: Copy + PartialEq, Pages = EmptyPages, const DEPTH: usize = 8> {
+/// Strongly typed multi-page router container (`push` resets focus to 0; `pop` restores the previous page's focus; supports `.static_style(&'static Style)`).
+pub struct Router<
+    State,
+    R: Copy + PartialEq,
+    Pages = EmptyPages,
+    const DEPTH: usize = 8,
+    S: StyleRef = Style,
+> {
     route_fn: fn(&State) -> (R, usize),
     last_route: Option<R>,
     last_depth: usize,
+    last_focus_count: u16,
     focus_by_depth: [u16; DEPTH],
     transition: TransitionState,
     pages: Pages,
-    style: Style,
+    style: S,
     _marker: PhantomData<fn(&State) -> R>,
 }
 
-impl<State, R: Copy + PartialEq> Router<State, R, EmptyPages, 8> {
+impl<State, R: Copy + PartialEq> Router<State, R, EmptyPages, 8, Style> {
     /// Creates a multi-page router (pass `|s| s.nav.snapshot()`).
     #[must_use]
     pub const fn with_depth(route_fn: fn(&State) -> (R, usize)) -> Self {
@@ -253,6 +284,7 @@ impl<State, R: Copy + PartialEq> Router<State, R, EmptyPages, 8> {
             route_fn,
             last_route: None,
             last_depth: 0,
+            last_focus_count: 0,
             focus_by_depth: [0; 8],
             transition: TransitionState::new(PageTransition::None),
             pages: EmptyPages,
@@ -262,7 +294,7 @@ impl<State, R: Copy + PartialEq> Router<State, R, EmptyPages, 8> {
     }
 }
 
-impl<State, R: Copy + PartialEq, const DEPTH: usize> Router<State, R, EmptyPages, DEPTH> {
+impl<State, R: Copy + PartialEq, const DEPTH: usize> Router<State, R, EmptyPages, DEPTH, Style> {
     /// Creates a multi-page router with a custom maximum stack depth.
     #[must_use]
     pub const fn with_stack_depth(route_fn: fn(&State) -> (R, usize)) -> Self {
@@ -270,6 +302,7 @@ impl<State, R: Copy + PartialEq, const DEPTH: usize> Router<State, R, EmptyPages
             route_fn,
             last_route: None,
             last_depth: 0,
+            last_focus_count: 0,
             focus_by_depth: [0; DEPTH],
             transition: TransitionState::new(PageTransition::None),
             pages: EmptyPages,
@@ -279,7 +312,28 @@ impl<State, R: Copy + PartialEq, const DEPTH: usize> Router<State, R, EmptyPages
     }
 }
 
-impl<State, R: Copy + PartialEq, Pages, const DEPTH: usize> Router<State, R, Pages, DEPTH> {
+impl<State, R: Copy + PartialEq, Pages, const DEPTH: usize, S: StyleRef>
+    Router<State, R, Pages, DEPTH, S>
+{
+    /// Replaces this router's outer style with a Flash-resident `&'static Style` pointer.
+    #[must_use]
+    pub fn static_style(
+        self,
+        style: &'static Style,
+    ) -> Router<State, R, Pages, DEPTH, &'static Style> {
+        Router {
+            route_fn: self.route_fn,
+            last_route: self.last_route,
+            last_depth: self.last_depth,
+            last_focus_count: self.last_focus_count,
+            focus_by_depth: self.focus_by_depth,
+            transition: self.transition,
+            pages: self.pages,
+            style,
+            _marker: PhantomData,
+        }
+    }
+
     /// Sets the page transition animation style (`None`, `SlideHorizontal`, `SlideVertical`, or `Fade`).
     #[must_use]
     pub const fn transition(mut self, transition: PageTransition) -> Self {
@@ -289,11 +343,16 @@ impl<State, R: Copy + PartialEq, Pages, const DEPTH: usize> Router<State, R, Pag
 
     /// Registers a page widget tree for a route (zero-allocation static composition).
     #[must_use]
-    pub fn page<W>(self, route: R, page: W) -> Router<State, R, PagePair<Pages, R, W>, DEPTH> {
+    pub fn page<W>(
+        self,
+        route: R,
+        page: W,
+    ) -> Router<State, R, PagePair<Pages, R, W>, DEPTH, S> {
         Router {
             route_fn: self.route_fn,
             last_route: self.last_route,
             last_depth: self.last_depth,
+            last_focus_count: self.last_focus_count,
             focus_by_depth: self.focus_by_depth,
             transition: self.transition,
             pages: PagePair {
@@ -308,7 +367,7 @@ impl<State, R: Copy + PartialEq, Pages, const DEPTH: usize> Router<State, R, Pag
 }
 
 impl<State, R: Copy + PartialEq, Pages, const DEPTH: usize> Styled
-    for Router<State, R, Pages, DEPTH>
+    for Router<State, R, Pages, DEPTH, Style>
 {
     #[inline]
     fn style_mut(&mut self) -> &mut Style {
@@ -321,14 +380,14 @@ impl<State, R: Copy + PartialEq, Pages, const DEPTH: usize> Styled
     }
 }
 
-impl<State, Msg, R, Pages, const DEPTH: usize> Widget<State, Msg>
-    for Router<State, R, Pages, DEPTH>
+impl<State, Msg, R, Pages, const DEPTH: usize, S: StyleRef> Widget<State, Msg>
+    for Router<State, R, Pages, DEPTH, S>
 where
     R: Copy + PartialEq,
     Pages: PageList<State, Msg, R>,
 {
     fn widget_style(&self) -> &Style {
-        &self.style
+        self.style.as_style()
     }
 
     fn measure(&self, state: &State, available: Size, ctx: &LayoutCtx<'_>) -> Size {
@@ -350,11 +409,18 @@ where
         let (route, depth) = (self.route_fn)(state);
         let depth_idx = depth.saturating_sub(1);
         let focus_base = ctx.focus_cursor;
+        let cur_fc = self.pages.focus_count_active(route, state);
+        let prev_fc = usize::from(self.last_focus_count);
+        let focus_in_prev_router = ctx.focus.current() >= focus_base
+            && ctx.focus.current() < focus_base.saturating_add(prev_fc);
+        let focus_in_cur_router = ctx.focus.current() >= focus_base
+            && ctx.focus.current() < focus_base.saturating_add(cur_fc);
 
         if self.last_route.is_none() {
             self.last_route = Some(route);
             self.last_depth = depth;
-            if ctx.focus.current() >= focus_base
+            self.last_focus_count = cur_fc.min(usize::from(u16::MAX)) as u16;
+            if focus_in_cur_router
                 && let Some(slot) = self.focus_by_depth.get_mut(depth_idx)
             {
                 *slot = ctx
@@ -364,9 +430,9 @@ where
                     .min(usize::from(u16::MAX)) as u16;
             }
         } else if self.last_route != Some(route) || self.last_depth != depth {
-            // Only adjust focus if it is currently inside this router, so external
-            // controls (such as a parent Tabs bar or header) keep their focus/edit state.
-            if ctx.focus.current() >= focus_base {
+            // Only adjust focus if it belonged to this router's previous page, so external
+            // controls (above OR below this router, such as Tabs / BottomNav / siblings) keep their focus.
+            if focus_in_prev_router && ctx.focus.pending_focus_id().is_none() {
                 ctx.focus.exit_edit();
                 if depth >= self.last_depth {
                     ctx.focus.set_current(focus_base);
@@ -385,14 +451,18 @@ where
             self.transition.trigger(depth >= self.last_depth);
             self.last_route = Some(route);
             self.last_depth = depth;
-        } else if ctx.focus.current() >= focus_base
-            && let Some(slot) = self.focus_by_depth.get_mut(depth_idx)
-        {
-            *slot = ctx
-                .focus
-                .current()
-                .saturating_sub(focus_base)
-                .min(usize::from(u16::MAX)) as u16;
+            self.last_focus_count = cur_fc.min(usize::from(u16::MAX)) as u16;
+        } else {
+            self.last_focus_count = cur_fc.min(usize::from(u16::MAX)) as u16;
+            if focus_in_cur_router
+                && let Some(slot) = self.focus_by_depth.get_mut(depth_idx)
+            {
+                *slot = ctx
+                    .focus
+                    .current()
+                    .saturating_sub(focus_base)
+                    .min(usize::from(u16::MAX)) as u16;
+            }
         }
 
         let (draw_rect, fade_alpha) = self.transition.transform(rect);
@@ -454,5 +524,21 @@ where
         let t = self.transition.tick(dt_ms);
         let p = self.pages.tick_all(dt_ms);
         t || p
+    }
+
+    fn tick_dirty(&mut self, dt_ms: u32, dirty: &mut DirtyRegion<8>) -> bool {
+        let t = self.transition.tick(dt_ms);
+        if t {
+            dirty.mark_full();
+        }
+        let p = self.pages.tick_all_dirty(dt_ms, dirty);
+        t || p
+    }
+
+    fn next_tick_in_ms(&self) -> Option<u32> {
+        min_opt_ms(
+            self.transition.next_tick_in_ms(),
+            self.pages.next_tick_all_ms(),
+        )
     }
 }

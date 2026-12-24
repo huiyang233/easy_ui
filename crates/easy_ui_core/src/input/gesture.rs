@@ -81,6 +81,10 @@ pub struct GestureRecognizer {
     key_elapsed_ms: u32,
     key_repeat_acc_ms: u32,
     key_repeating: bool,
+    confirm_held: bool,
+    confirm_long_fired: bool,
+    confirm_elapsed_ms: u32,
+    confirm_repeat_acc_ms: u32,
 }
 
 impl Default for GestureRecognizer {
@@ -106,6 +110,59 @@ impl GestureRecognizer {
             key_elapsed_ms: 0,
             key_repeat_acc_ms: 0,
             key_repeating: false,
+            confirm_held: false,
+            confirm_long_fired: false,
+            confirm_elapsed_ms: 0,
+            confirm_repeat_acc_ms: 0,
+        }
+    }
+
+    /// Starts tracking a held confirm / encoder push-button (`KeyState::Down`) for release-on-short
+    /// `NavEvent::Confirm` vs. hold `NavEvent::LongConfirm` / `RepeatConfirm` discrimination.
+    pub fn on_confirm_down(&mut self) {
+        if !self.confirm_held {
+            self.confirm_held = true;
+            self.confirm_long_fired = false;
+            self.confirm_elapsed_ms = 0;
+            self.confirm_repeat_acc_ms = 0;
+        }
+    }
+
+    /// Completes a confirm / encoder push-button press (`KeyState::Up`), emitting `NavEvent::Confirm`
+    /// only if a long press has not already fired (zero misfire).
+    #[must_use]
+    pub fn on_confirm_up(&mut self) -> EventBatch {
+        let mut batch = EventBatch::new();
+        if self.confirm_held {
+            let fired_long = self.confirm_long_fired;
+            self.confirm_held = false;
+            self.confirm_long_fired = false;
+            self.confirm_elapsed_ms = 0;
+            self.confirm_repeat_acc_ms = 0;
+            if !fired_long {
+                batch.push(UiEvent::Nav(NavEvent::Confirm));
+            }
+        }
+        batch
+    }
+
+    #[inline]
+    const fn active_key_repeat_interval_ms(&self) -> u32 {
+        let base = self.config.repeat_interval_ms;
+        if base == 0 {
+            return 0;
+        }
+        // Stage-2 acceleration after holding for `2 * long_press_ms` (~1s): 3x faster (floor 35ms)
+        let accel_after = self.config.long_press_ms.saturating_mul(2);
+        if self.key_elapsed_ms >= accel_after {
+            let fast = base / 3;
+            if fast < 35 {
+                if base < 35 { base } else { 35 }
+            } else {
+                fast
+            }
+        } else {
+            base
         }
     }
 
@@ -276,7 +333,7 @@ impl GestureRecognizer {
             }
         }
 
-        // 2. Physical key-hold continuous navigation / adjustment auto-repeat
+        // 2. Physical key-hold continuous navigation / adjustment auto-repeat (with 2-stage acceleration)
         if let Some(nav) = self.held_nav
             && self.config.repeat_interval_ms > 0
         {
@@ -289,17 +346,98 @@ impl GestureRecognizer {
                     batch.push(UiEvent::Nav(nav));
                 }
             } else {
+                let interval = self.active_key_repeat_interval_ms();
                 self.key_repeat_acc_ms = self.key_repeat_acc_ms.saturating_add(dt_ms);
-                if self.key_repeat_acc_ms >= self.config.repeat_interval_ms {
-                    self.key_repeat_acc_ms = self
-                        .key_repeat_acc_ms
-                        .saturating_sub(self.config.repeat_interval_ms);
+                if interval > 0 && self.key_repeat_acc_ms >= interval {
+                    self.key_repeat_acc_ms = self.key_repeat_acc_ms.saturating_sub(interval);
                     batch.push(UiEvent::Nav(nav));
                 }
             }
         }
 
+        // 3. Confirm / Encoder push-button long-press & repeat
+        if self.confirm_held {
+            self.confirm_elapsed_ms = self.confirm_elapsed_ms.saturating_add(dt_ms);
+            if !self.confirm_long_fired {
+                if self.confirm_elapsed_ms >= self.config.long_press_ms {
+                    self.confirm_long_fired = true;
+                    self.confirm_repeat_acc_ms = 0;
+                    batch.push(UiEvent::Nav(NavEvent::LongConfirm));
+                }
+            } else if self.config.repeat_interval_ms > 0 {
+                self.confirm_repeat_acc_ms = self.confirm_repeat_acc_ms.saturating_add(dt_ms);
+                if self.confirm_repeat_acc_ms >= self.config.repeat_interval_ms {
+                    self.confirm_repeat_acc_ms = self
+                        .confirm_repeat_acc_ms
+                        .saturating_sub(self.config.repeat_interval_ms);
+                    batch.push(UiEvent::Nav(NavEvent::RepeatConfirm));
+                }
+            }
+        }
+
         batch
+    }
+
+    /// Returns the milliseconds until the next long-press or key-repeat event is due,
+    /// or `None` when no touch or navigation key is actively held (allowing MCU deep sleep).
+    #[must_use]
+    pub const fn next_tick_in_ms(&self) -> Option<u32> {
+        let touch_ms = if self.pressed && !self.dragging {
+            if !self.long_pressed {
+                Some(self.config.long_press_ms.saturating_sub(self.elapsed_ms))
+            } else if self.config.repeat_interval_ms > 0 {
+                Some(
+                    self.config
+                        .repeat_interval_ms
+                        .saturating_sub(self.repeat_acc_ms),
+                )
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let key_ms = if self.held_nav.is_some() && self.config.repeat_interval_ms > 0 {
+            let delay_ms = self.config.long_press_ms.saturating_mul(7) / 10;
+            if !self.key_repeating {
+                Some(delay_ms.saturating_sub(self.key_elapsed_ms))
+            } else {
+                let interval = self.active_key_repeat_interval_ms();
+                Some(interval.saturating_sub(self.key_repeat_acc_ms))
+            }
+        } else {
+            None
+        };
+
+        let confirm_ms = if self.confirm_held {
+            if !self.confirm_long_fired {
+                Some(self.config.long_press_ms.saturating_sub(self.confirm_elapsed_ms))
+            } else if self.config.repeat_interval_ms > 0 {
+                Some(
+                    self.config
+                        .repeat_interval_ms
+                        .saturating_sub(self.confirm_repeat_acc_ms),
+                )
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let tk = match (touch_ms, key_ms) {
+            (Some(a), Some(b)) => Some(if a < b { a } else { b }),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+        match (tk, confirm_ms) {
+            (Some(a), Some(b)) => Some(if a < b { a } else { b }),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
     }
 
     fn reset(&mut self) {

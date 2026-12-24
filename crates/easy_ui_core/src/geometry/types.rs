@@ -127,9 +127,10 @@ impl Length {
             Self::Auto => None,
             Self::Px(px) => Some(px as u32),
             Self::Percent(pct) => {
-                let clamped = if pct > 100 { 100 } else { pct } as u64;
-                let res = (available as u64).saturating_mul(clamped) / 100;
-                Some(res as u32)
+                let clamped = (if pct > 100 { 100 } else { pct }) as u32;
+                // Exact pure-32-bit identity: avoids 64-bit software division on Cortex-M / RISC-V
+                let res = (available / 100) * clamped + ((available % 100) * clamped) / 100;
+                Some(res)
             }
             Self::Fill => Some(available),
         }
@@ -367,6 +368,64 @@ impl Rect {
             origin: self.origin.offset(dx, dy),
             size: self.size,
         }
+    }
+}
+
+/// Compact 8-byte rectangle (`i16`/`u16`) used internally by `DirtyRegion`, `ClipStack`,
+/// `FocusManager`, and widget dirty-rect tracking to halve RAM/stack usage vs 16-byte `Rect`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct CompactRect {
+    pub x: i16,
+    pub y: i16,
+    pub w: u16,
+    pub h: u16,
+}
+
+impl CompactRect {
+    pub const ZERO: Self = Self {
+        x: 0,
+        y: 0,
+        w: 0,
+        h: 0,
+    };
+
+    #[inline]
+    pub const fn from_rect(r: Rect) -> Self {
+        let x = if r.origin.x > i16::MAX as i32 {
+            i16::MAX
+        } else if r.origin.x < i16::MIN as i32 {
+            i16::MIN
+        } else {
+            r.origin.x as i16
+        };
+        let y = if r.origin.y > i16::MAX as i32 {
+            i16::MAX
+        } else if r.origin.y < i16::MIN as i32 {
+            i16::MIN
+        } else {
+            r.origin.y as i16
+        };
+        let w = if r.size.width > u16::MAX as u32 {
+            u16::MAX
+        } else {
+            r.size.width as u16
+        };
+        let h = if r.size.height > u16::MAX as u32 {
+            u16::MAX
+        } else {
+            r.size.height as u16
+        };
+        Self { x, y, w, h }
+    }
+
+    #[inline]
+    pub const fn to_rect(self) -> Rect {
+        Rect::new(self.x as i32, self.y as i32, self.w as u32, self.h as u32)
+    }
+
+    #[inline]
+    pub const fn is_empty(self) -> bool {
+        self.w == 0 || self.h == 0
     }
 }
 

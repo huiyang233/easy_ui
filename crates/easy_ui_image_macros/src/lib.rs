@@ -20,6 +20,7 @@ enum TargetFormat {
     Rgba8,
     Rgb565,
     Alpha8,
+    Alpha4,
     Mono,
 }
 
@@ -50,12 +51,13 @@ impl Parse for ImageMacroInput {
                         "rgba8" => TargetFormat::Rgba8,
                         "rgb565" => TargetFormat::Rgb565,
                         "alpha8" => TargetFormat::Alpha8,
+                        "alpha4" => TargetFormat::Alpha4,
                         "mono" => TargetFormat::Mono,
                         other => {
                             return Err(syn::Error::new(
                                 val.span(),
                                 format!(
-                                    "不支持的图片格式 `{other}`，可选值: auto / rgb565 / rgba8 / alpha8 / mono"
+                                    "不支持的图片格式 `{other}`，可选值: auto / rgb565 / rgba8 / alpha8 / alpha4 / mono"
                                 ),
                             ));
                         }
@@ -188,6 +190,28 @@ fn encode_pixels(w: u16, h: u16, rgba: &[u8], fmt: TargetFormat) -> (TargetForma
             }
             (TargetFormat::Alpha8, out)
         }
+        TargetFormat::Alpha4 => {
+            let total_px = usize::from(w) * usize::from(h);
+            let mut out = Vec::with_capacity(total_px.div_ceil(2));
+            let has_alpha = rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|&[_, _, _, a]| a < 255);
+            let mut iter = rgba.as_chunks::<4>().0.iter().map(|&[r, g, b, a]| {
+                let cov = if has_alpha {
+                    a
+                } else {
+                    ((u16::from(r) * 77 + u16::from(g) * 150 + u16::from(b) * 29) >> 8) as u8
+                };
+                ((u16::from(cov) * 15 + 127) / 255) as u8
+            });
+            while let Some(hi) = iter.next() {
+                let lo = iter.next().unwrap_or(0);
+                out.push(((hi & 0x0F) << 4) | (lo & 0x0F));
+            }
+            (TargetFormat::Alpha4, out)
+        }
         TargetFormat::Mono => {
             let stride = usize::from(w).div_ceil(8);
             let mut out = vec![0u8; stride * usize::from(h)];
@@ -251,6 +275,9 @@ pub fn image(input: TokenStream) -> TokenStream {
         }
         TargetFormat::Alpha8 => {
             quote! { ::easy_ui_core::widget::ImageData::from_alpha8(#w, #h, PIXELS) }
+        }
+        TargetFormat::Alpha4 => {
+            quote! { ::easy_ui_core::widget::ImageData::from_alpha4(#w, #h, PIXELS) }
         }
         TargetFormat::Mono => {
             quote! { ::easy_ui_core::widget::ImageData::from_mono(#w, #h, PIXELS) }

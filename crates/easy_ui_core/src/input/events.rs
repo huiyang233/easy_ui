@@ -66,13 +66,17 @@ pub enum RawInput<K = DefaultKey> {
         /// Touch state.
         state: TouchState,
     },
-    /// Rotary encoder event (step rotation + confirm button).
+    /// Rotary encoder event (step rotation + legacy immediate confirm pulse).
     Encoder {
-        /// Step delta (negative for previous item, positive for next item).
+        /// Step delta (negative for previous item, positive for next item; `|delta| > 1` applies multi-step acceleration).
         delta: i8,
-        /// Whether the confirm button is pressed.
+        /// Legacy immediate confirm pulse (`true` fires `NavEvent::Confirm` right away).
+        /// For short-press vs. long-press (`LongConfirm`) discrimination, report the switch edges
+        /// via [`RawInput::EncoderButton`].
         pressed: bool,
     },
+    /// Rotary encoder push-button (`SW` pin) press/release edge for short-press (`Confirm`) vs. long-press (`LongConfirm`).
+    EncoderButton(KeyState),
     /// Physical key event (supports custom key type `K`).
     Key {
         /// Key code.

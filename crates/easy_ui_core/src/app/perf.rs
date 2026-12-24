@@ -3,7 +3,7 @@
 #[cfg(feature = "perf-overlay")]
 use crate::color::Color;
 #[cfg(feature = "perf-overlay")]
-use crate::geometry::{Point, Rect};
+use crate::geometry::{Point, Rect, Size};
 #[cfg(feature = "perf-overlay")]
 use crate::render::{FontProvider, Renderer, draw_text_with, measure_text_with};
 #[cfg(feature = "perf-overlay")]
@@ -178,8 +178,8 @@ impl FpsCounter {
     pub fn tick(&mut self, dt_ms: u32) -> bool {
         self.accum_ms = self.accum_ms.saturating_add(dt_ms);
         if self.accum_ms >= 500 {
-            let fps = (u64::from(self.frames).saturating_mul(1000) / u64::from(self.accum_ms))
-                .min(u64::from(u16::MAX)) as u16;
+            let fps = (self.frames.saturating_mul(1000) / self.accum_ms.max(1))
+                .min(u32::from(u16::MAX)) as u16;
             self.accum_ms = 0;
             self.frames = 0;
             if fps != self.current_fps {
@@ -188,6 +188,13 @@ impl FpsCounter {
             }
         }
         false
+    }
+
+    /// Returns milliseconds until the next 500 ms FPS window rollover.
+    #[must_use]
+    pub const fn next_tick_in_ms(&self) -> u32 {
+        let rem = 500u32.saturating_sub(self.accum_ms);
+        if rem == 0 { 1 } else { rem }
     }
 
     /// Records one completed frame render.
@@ -268,26 +275,23 @@ pub fn format_perf_line(
         .unwrap_or("")
 }
 
-/// Renders the system performance overlay pill at the top-most layer.
+/// Computes the screen-space pill rectangle of the performance overlay for localized dirty-rect invalidation.
 #[cfg(feature = "perf-overlay")]
-pub fn render_perf_overlay<R: Renderer>(
-    renderer: &mut R,
+#[must_use]
+pub(crate) fn perf_overlay_rect(
+    vp: Size,
     fonts: &dyn FontProvider,
-    theme: &Theme,
     config: PerfOverlayConfig,
     stats: PerfStats,
-) -> Result<(), R::Error> {
-    if !config.is_visible() {
-        return Ok(());
+) -> Rect {
+    if !config.is_visible() || vp.is_empty() {
+        return Rect::ZERO;
     }
-
     let mut buf = [0u8; 40];
     let text = format_perf_line(config, stats, &mut buf);
     if text.is_empty() {
-        return Ok(());
+        return Rect::ZERO;
     }
-
-    let vp = renderer.viewport();
     let ts = measure_text_with(fonts, text, FontId::SMALL);
     let pad_x = 8u32;
     let pad_y = 4u32;
@@ -310,8 +314,34 @@ pub fn render_perf_overlay<R: Renderer>(
             (vp.height as i32).saturating_sub(pill_h as i32).saturating_sub(margin),
         ),
     };
+    Rect::new(x.max(0), y.max(0), pill_w, pill_h)
+}
 
-    let pill_rect = Rect::new(x.max(0), y.max(0), pill_w, pill_h);
+/// Renders the system performance overlay pill at the top-most layer.
+#[cfg(feature = "perf-overlay")]
+pub fn render_perf_overlay<R: Renderer>(
+    renderer: &mut R,
+    fonts: &dyn FontProvider,
+    theme: &Theme,
+    config: PerfOverlayConfig,
+    stats: PerfStats,
+) -> Result<(), R::Error> {
+    if !config.is_visible() {
+        return Ok(());
+    }
+
+    let mut buf = [0u8; 40];
+    let text = format_perf_line(config, stats, &mut buf);
+    if text.is_empty() {
+        return Ok(());
+    }
+
+    let pill_rect = perf_overlay_rect(renderer.viewport(), fonts, config, stats);
+    if pill_rect.is_empty() {
+        return Ok(());
+    }
+    let ts = measure_text_with(fonts, text, FontId::SMALL);
+    let pad_x = 8u32;
     let bg = Color::blend(
         theme.color(ColorToken::Background),
         theme.color(ColorToken::Text),

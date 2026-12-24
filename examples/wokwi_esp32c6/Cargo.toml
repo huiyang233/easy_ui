@@ -12,7 +12,8 @@ esp-bootloader-esp-idf = { version = "0.4", features = ["esp32c6"] }
 
 [profile.release]
 opt-level = "s"
-lto = "thin"
+lto = "fat"
+codegen-units = 1
 debug = false
 
 [lints.rust]

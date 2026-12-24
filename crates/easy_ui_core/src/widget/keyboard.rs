@@ -46,6 +46,47 @@ pub enum KeyAction {
     Done,
 }
 
+/// Customizable labels for special action keys on [`VirtualKeyboard`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyboardLabels {
+    /// Space bar label (default `"Space"`).
+    pub space: &'static str,
+    /// Clear-all button label (default `"Clr"`).
+    pub clear: &'static str,
+    /// Confirm/submit button label (default `"Done"`).
+    pub done: &'static str,
+    /// Switch-to-symbols button label (default `"123"`).
+    pub symbols: &'static str,
+    /// Switch-to-letters button label (default `"ABC"`).
+    pub letters: &'static str,
+}
+
+impl KeyboardLabels {
+    /// Compact ASCII-safe default labels (renders cleanly on BuiltinFont and all EUF fonts).
+    pub const ASCII: Self = Self {
+        space: "Space",
+        clear: "Clr",
+        done: "Done",
+        symbols: "123",
+        letters: "ABC",
+    };
+
+    /// Simplified Chinese labels (for projects shipping a Chinese `.euf` / `.ttf` font).
+    pub const ZH: Self = Self {
+        space: "空格",
+        clear: "清空",
+        done: "完成",
+        symbols: "123",
+        letters: "ABC",
+    };
+}
+
+impl Default for KeyboardLabels {
+    fn default() -> Self {
+        Self::ASCII
+    }
+}
+
 /// Descriptor for a single virtual key.
 #[derive(Clone, Copy, Debug)]
 pub struct VirtualKey {
@@ -111,9 +152,9 @@ const LOWER_ROW2: &[VirtualKey] = &[
 ];
 const TEXT_ROW3: &[VirtualKey] = &[
     VirtualKey::special("123", KeyAction::ToggleSymbols, 18),
-    VirtualKey::special("空格", KeyAction::Char(' '), 44),
-    VirtualKey::special("清空", KeyAction::Clear, 18),
-    VirtualKey::special("完成", KeyAction::Done, 20),
+    VirtualKey::special("Space", KeyAction::Char(' '), 44),
+    VirtualKey::special("Clr", KeyAction::Clear, 18),
+    VirtualKey::special("Done", KeyAction::Done, 20),
 ];
 
 const UPPER_ROW0: &[VirtualKey] = &[
@@ -201,10 +242,10 @@ const NUM_ROW2: &[VirtualKey] = &[
     VirtualKey::ch("9", '9'),
 ];
 const NUM_ROW3: &[VirtualKey] = &[
-    VirtualKey::special("清空", KeyAction::Clear, 10),
+    VirtualKey::special("Clr", KeyAction::Clear, 10),
     VirtualKey::ch("0", '0'),
     VirtualKey::special("⌫", KeyAction::Backspace, 10),
-    VirtualKey::special("完成", KeyAction::Done, 12),
+    VirtualKey::special("Done", KeyAction::Done, 12),
 ];
 
 /// Virtual soft-keyboard state (zero heap allocation, embedded directly in `TextInput`).
@@ -218,10 +259,12 @@ pub struct VirtualKeyboard {
     pub selected_idx: usize,
     /// Optional custom keyboard overlay height in pixels (defaults to 168px text / 176px numeric).
     pub height: Option<u16>,
+    /// Optional Flash-resident custom action key labels (defaults to [`KeyboardLabels::ASCII`]).
+    pub labels: Option<&'static KeyboardLabels>,
 }
 
 impl VirtualKeyboard {
-    /// Creates a soft-keyboard state for the given mode.
+    /// Creates a soft-keyboard state for the given mode (ASCII-safe default key labels).
     #[must_use]
     pub const fn new(mode: InputMode) -> Self {
         Self {
@@ -229,7 +272,15 @@ impl VirtualKeyboard {
             page: TextKbPage::Lower,
             selected_idx: 0,
             height: None,
+            labels: None,
         }
+    }
+
+    /// Sets custom Flash-resident special key labels (e.g., `&KeyboardLabels::ZH`).
+    #[must_use]
+    pub const fn with_labels(mut self, labels: &'static KeyboardLabels) -> Self {
+        self.labels = Some(labels);
+        self
     }
 
     /// Sets a custom overlay height in pixels (clamped to at least 72px).
@@ -430,14 +481,31 @@ impl VirtualKeyboard {
                         Self::draw_backspace_icon(ctx.renderer, krect, fg)?;
                     }
                     _ => {
-                        let ts = ctx.measure_text(key.label, FontId::SMALL);
+                        let label = if let Some(lbl) = self.labels {
+                            match key.action {
+                                KeyAction::Char(' ') => lbl.space,
+                                KeyAction::Clear => lbl.clear,
+                                KeyAction::Done => lbl.done,
+                                KeyAction::ToggleSymbols => {
+                                    if self.page == TextKbPage::Symbols {
+                                        lbl.letters
+                                    } else {
+                                        lbl.symbols
+                                    }
+                                }
+                                _ => key.label,
+                            }
+                        } else {
+                            key.label
+                        };
+                        let ts = ctx.measure_text(label, FontId::SMALL);
                         let tx = krect
                             .left()
                             .saturating_add((krect.size.width.saturating_sub(ts.width) / 2) as i32);
                         let ty = krect
                             .top()
                             .saturating_add((krect.size.height.saturating_sub(ts.height) / 2) as i32);
-                        ctx.draw_text(Point::new(tx, ty), key.label, FontId::SMALL, fg)?;
+                        ctx.draw_text(Point::new(tx, ty), label, FontId::SMALL, fg)?;
                     }
                 }
 

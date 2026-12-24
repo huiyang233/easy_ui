@@ -2,10 +2,10 @@
 
 use crate::anim::{Animatable, Animated, Easing};
 use crate::color::Color;
-use crate::geometry::{Point, Rect, Size};
+use crate::geometry::{CompactRect, Point, Rect, Size};
 use crate::input::{EventResult, NavEvent, PointerEvent, UiEvent};
 use crate::layout::{EventCtx, LayoutCtx, RenderCtx};
-use crate::render::Renderer;
+use crate::render::{DirtyRegion, Renderer};
 use crate::style::{Style, StyleRef, Styled};
 use crate::theme::ColorToken;
 use crate::widget::traits::Widget;
@@ -16,7 +16,8 @@ pub struct Switch<'a, State, Msg, S: StyleRef = Style> {
     checked_fn: fn(&State) -> bool,
     on_toggle: Option<fn(bool) -> Msg>,
     on_toggle_state: Option<fn(&mut State, bool)>,
-    knob_pos: Animated<u32>,
+    knob_pos: Animated<u16>,
+    last_rect: CompactRect,
     initialized: bool,
     style: S,
 }
@@ -31,6 +32,7 @@ impl<'a, State, Msg> Switch<'a, State, Msg, Style> {
             on_toggle: None,
             on_toggle_state: None,
             knob_pos: Animated::new(0, 150, Easing::EaseOutCubic),
+            last_rect: CompactRect::ZERO,
             initialized: false,
             style: Style::new(),
         }
@@ -47,6 +49,7 @@ impl<'a, State, Msg, S: StyleRef> Switch<'a, State, Msg, S> {
             on_toggle: self.on_toggle,
             on_toggle_state: self.on_toggle_state,
             knob_pos: self.knob_pos,
+            last_rect: self.last_rect,
             initialized: self.initialized,
             style,
         }
@@ -123,14 +126,19 @@ impl<State, Msg, S: StyleRef> Widget<State, Msg> for Switch<'_, State, Msg, S> {
         if !inherited.disabled {
             let _ = ctx.next_focus_slot(rect);
         }
+        self.last_rect = CompactRect::from_rect(rect);
 
         let checked = (self.checked_fn)(state);
-        let target = if checked { 1000 } else { 0 };
+        let target: u16 = if checked { 1000 } else { 0 };
         if !self.initialized {
             self.knob_pos.snap(target);
             self.initialized = true;
         } else {
             self.knob_pos.animate_to(target);
+        }
+
+        if rect.intersect(ctx.renderer.raster_clip()).is_empty() {
+            return Ok(());
         }
 
         let content = rect.inset(style.padding);
@@ -143,7 +151,8 @@ impl<State, Msg, S: StyleRef> Widget<State, Msg> for Switch<'_, State, Msg, S> {
 
         let off_bg = ctx.theme.color(ColorToken::Border);
         let on_bg = ctx.theme.color(ColorToken::Primary);
-        let t_u16 = ((u64::from(self.knob_pos.current()) * u64::from(u16::MAX)) / 1000) as u16;
+        let knob_cur = self.knob_pos.current();
+        let t_u16 = ((u32::from(knob_cur) * u32::from(u16::MAX)) / 1000) as u16;
         let track_color = Color::lerp(off_bg, on_bg, t_u16);
 
         ctx.renderer
@@ -153,9 +162,7 @@ impl<State, Msg, S: StyleRef> Widget<State, Msg> for Switch<'_, State, Msg, S> {
         let min_cx = track_rect.left().saturating_add(11);
         let max_cx = track_rect.right().saturating_sub(11);
         let travel = max_cx.saturating_sub(min_cx);
-        let cx = min_cx.saturating_add(
-            ((i64::from(travel) * i64::from(self.knob_pos.current())) / 1000) as i32,
-        );
+        let cx = min_cx.saturating_add((travel.saturating_mul(i32::from(knob_cur))) / 1000);
         let cy = track_rect.top().saturating_add((track_h / 2) as i32);
         ctx.renderer.draw_circle(
             Point::new(cx, cy),
@@ -218,5 +225,22 @@ impl<State, Msg, S: StyleRef> Widget<State, Msg> for Switch<'_, State, Msg, S> {
 
     fn tick(&mut self, dt_ms: u32) -> bool {
         self.knob_pos.tick(dt_ms)
+    }
+
+    fn tick_dirty(&mut self, dt_ms: u32, dirty: &mut DirtyRegion<8>) -> bool {
+        if self.knob_pos.tick(dt_ms) {
+            if self.last_rect.is_empty() {
+                dirty.mark_full();
+            } else {
+                dirty.mark_rect(self.last_rect.to_rect());
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn next_tick_in_ms(&self) -> Option<u32> {
+        self.knob_pos.next_tick_in_ms()
     }
 }

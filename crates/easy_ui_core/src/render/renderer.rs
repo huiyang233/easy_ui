@@ -1,6 +1,6 @@
 //! Rendering backend abstraction `Renderer` (minimal primitives + unified software anti-aliased defaults) and automatic clipping wrapper.
 
-use crate::color::Color;
+use crate::color::{Color, Rgb565, mul_alpha_fast};
 use crate::geometry::{Point, Rect, Size};
 use crate::render::clip::ClipStack;
 use crate::render::font::{BuiltinFontMeasurer, GrayscaleFont, GrayscaleGlyph, glyph_8x8};
@@ -44,6 +44,20 @@ pub trait Renderer {
     /// Fills a solid rectangle.
     fn fill_rect(&mut self, rect: Rect, color: Color) -> Result<(), Self::Error>;
 
+    /// Blits a horizontal span of big-endian RGB565 pixels starting at `origin` (`pixels_be.len() == 2 * width`).
+    ///
+    /// Framebuffer and DMA2D backends override this for zero-conversion direct row copies.
+    fn blit_rgb565_row(&mut self, origin: Point, pixels_be: &[u8]) -> Result<(), Self::Error> {
+        let mut x = origin.x;
+        let (chunks, _) = pixels_be.as_chunks::<2>();
+        for &[hi, lo] in chunks {
+            let color = Color::from_rgb565(Rgb565(u16::from_be_bytes([hi, lo])));
+            self.draw_pixel(Point::new(x, origin.y), color)?;
+            x = x.saturating_add(1);
+        }
+        Ok(())
+    }
+
     /// Draws a hollow rectangle border.
     fn draw_border(&mut self, rect: Rect, width: u16, color: Color) -> Result<(), Self::Error> {
         let bw = u32::from(width);
@@ -53,15 +67,23 @@ pub trait Renderer {
         let top_h = bw.min(rect.size.height);
         let side_w = bw.min(rect.size.width);
 
-        self.fill_rect(Rect::new(rect.left(), rect.top(), rect.size.width, top_h), color)?;
+        fill_rect_with_alpha(
+            self,
+            Rect::new(rect.left(), rect.top(), rect.size.width, top_h),
+            color,
+        )?;
         let bottom_y = rect.bottom().saturating_sub(top_h as i32);
-        self.fill_rect(Rect::new(rect.left(), bottom_y, rect.size.width, top_h), color)?;
+        fill_rect_with_alpha(
+            self,
+            Rect::new(rect.left(), bottom_y, rect.size.width, top_h),
+            color,
+        )?;
         let inner_h = rect.size.height.saturating_sub(top_h.saturating_mul(2));
         if inner_h > 0 {
             let mid_y = rect.top().saturating_add(top_h as i32);
-            self.fill_rect(Rect::new(rect.left(), mid_y, side_w, inner_h), color)?;
+            fill_rect_with_alpha(self, Rect::new(rect.left(), mid_y, side_w, inner_h), color)?;
             let right_x = rect.right().saturating_sub(side_w as i32);
-            self.fill_rect(Rect::new(right_x, mid_y, side_w, inner_h), color)?;
+            fill_rect_with_alpha(self, Rect::new(right_x, mid_y, side_w, inner_h), color)?;
         }
         Ok(())
     }
@@ -87,11 +109,19 @@ pub trait Renderer {
         let has_top = sides.contains(BorderSides::TOP);
         let has_bottom = sides.contains(BorderSides::BOTTOM);
         if has_top {
-            self.fill_rect(Rect::new(rect.left(), rect.top(), rect.size.width, top_h), color)?;
+            fill_rect_with_alpha(
+                self,
+                Rect::new(rect.left(), rect.top(), rect.size.width, top_h),
+                color,
+            )?;
         }
         if has_bottom {
             let bottom_y = rect.bottom().saturating_sub(top_h as i32);
-            self.fill_rect(Rect::new(rect.left(), bottom_y, rect.size.width, top_h), color)?;
+            fill_rect_with_alpha(
+                self,
+                Rect::new(rect.left(), bottom_y, rect.size.width, top_h),
+                color,
+            )?;
         }
         let top_inset = if has_top { top_h } else { 0 };
         let bottom_inset = if has_bottom { top_h } else { 0 };
@@ -102,11 +132,11 @@ pub trait Renderer {
         if inner_h > 0 {
             let mid_y = rect.top().saturating_add(top_inset as i32);
             if sides.contains(BorderSides::LEFT) {
-                self.fill_rect(Rect::new(rect.left(), mid_y, side_w, inner_h), color)?;
+                fill_rect_with_alpha(self, Rect::new(rect.left(), mid_y, side_w, inner_h), color)?;
             }
             if sides.contains(BorderSides::RIGHT) {
                 let right_x = rect.right().saturating_sub(side_w as i32);
-                self.fill_rect(Rect::new(right_x, mid_y, side_w, inner_h), color)?;
+                fill_rect_with_alpha(self, Rect::new(right_x, mid_y, side_w, inner_h), color)?;
             }
         }
         Ok(())
@@ -144,13 +174,23 @@ pub trait Renderer {
                     let t = ((y.saturating_sub(rect.top()) as u32)
                         .saturating_mul(255)
                         / span) as u8;
-                    let row_col = Color::blend(start, end, t);
+                    let rgb = Color::blend(start, end, t);
+                    let row_a = lerp_u8_fast(start.a, end.a, t);
+                    if row_a == 0 {
+                        continue;
+                    }
+                    let row_col = Color::rgba(rgb.r, rgb.g, rgb.b, row_a);
 
                     if r == 0 || (y >= top_corner_end && y < bot_corner_start) {
-                        self.fill_rect(Rect::new(visible.left(), y, visible.size.width, 1), row_col)?;
+                        fill_rect_with_alpha(
+                            self,
+                            Rect::new(visible.left(), y, visible.size.width, 1),
+                            row_col,
+                        )?;
                     } else {
                         if vis_mid_r > vis_mid_l {
-                            self.fill_rect(
+                            fill_rect_with_alpha(
+                                self,
                                 Rect::new(vis_mid_l, y, (vis_mid_r - vis_mid_l) as u32, 1),
                                 row_col,
                             )?;
@@ -161,7 +201,7 @@ pub trait Renderer {
                             rect.bottom().saturating_sub(1).saturating_sub(y)
                         };
                         for dx in 0..r_i32 {
-                            let alpha = corner_alpha_only(dx, dy, r_i32);
+                            let alpha = mul_alpha(corner_alpha_only(dx, dy, r_i32), row_a);
                             if alpha == 0 {
                                 continue;
                             }
@@ -190,13 +230,23 @@ pub trait Renderer {
                     let t = ((x.saturating_sub(rect.left()) as u32)
                         .saturating_mul(255)
                         / span) as u8;
-                    let col_col = Color::blend(start, end, t);
+                    let rgb = Color::blend(start, end, t);
+                    let col_a = lerp_u8_fast(start.a, end.a, t);
+                    if col_a == 0 {
+                        continue;
+                    }
+                    let col_col = Color::rgba(rgb.r, rgb.g, rgb.b, col_a);
 
                     if r == 0 || (x >= left_corner_end && x < right_corner_start) {
-                        self.fill_rect(Rect::new(x, visible.top(), 1, visible.size.height), col_col)?;
+                        fill_rect_with_alpha(
+                            self,
+                            Rect::new(x, visible.top(), 1, visible.size.height),
+                            col_col,
+                        )?;
                     } else {
                         if vis_mid_b > vis_mid_t {
-                            self.fill_rect(
+                            fill_rect_with_alpha(
+                                self,
                                 Rect::new(x, vis_mid_t, 1, (vis_mid_b - vis_mid_t) as u32),
                                 col_col,
                             )?;
@@ -207,7 +257,7 @@ pub trait Renderer {
                             rect.right().saturating_sub(1).saturating_sub(x)
                         };
                         for dy in 0..r_i32 {
-                            let alpha = corner_alpha_only(dx, dy, r_i32);
+                            let alpha = mul_alpha(corner_alpha_only(dx, dy, r_i32), col_a);
                             if alpha == 0 {
                                 continue;
                             }
@@ -233,7 +283,7 @@ pub trait Renderer {
         Ok(())
     }
 
-    /// Draws an anti-aliased rounded rectangle (256-level pure integer SDF + single-pass compositing, zero color bleeding, zero floats).
+    /// Draws an anti-aliased rounded rectangle (narrow-band 256-level pure integer SDF + corner clip culling; zero-sqrt fast mode with `fast-shapes`).
     fn draw_rounded_rect(
         &mut self,
         rect: Rect,
@@ -241,145 +291,340 @@ pub trait Renderer {
         fill: Option<Color>,
         border: Option<(u16, Color)>,
     ) -> Result<(), Self::Error> {
-        if rect.is_empty() || rect.intersect(self.clip_bounds()).is_empty() {
+        let clip = self.clip_bounds();
+        let visible = rect.intersect(clip);
+        if rect.is_empty() || visible.is_empty() {
             return Ok(());
         }
         let max_r = (rect.size.width.min(rect.size.height) / 2) as u16;
         let r = radius.min(max_r);
 
+        let fill = fill.filter(|c| c.a > 0);
+        let border_valid = border.filter(|&(w, c)| w > 0 && c.a > 0);
+        if fill.is_none() && border_valid.is_none() {
+            return Ok(());
+        }
+
         if r == 0 {
             if let Some(bg) = fill {
-                self.fill_rect(rect, bg)?;
+                fill_rect_with_alpha(self, rect, bg)?;
             }
-            if let Some((bw, bc)) = border {
+            if let Some((bw, bc)) = border_valid {
                 self.draw_border(rect, bw, bc)?;
             }
             return Ok(());
         }
 
         let r_i32 = i32::from(r);
-        let bw = border.map_or(0u16, |(w, _)| w);
-        let border_color = border.and_then(|(w, c)| if w > 0 { Some(c) } else { None });
+        let bw = border_valid.map_or(0u16, |(w, _)| w);
+        let border_color = border_valid.map(|(_, c)| c);
         let bw_i32 = i32::from(bw);
         let inner_r = r_i32.saturating_sub(bw_i32).max(0);
 
-        // 1. Center body and four straight edges (non-overlapping to prevent double-pass blending)
-        let mid_w = rect.size.width.saturating_sub(u32::from(r).saturating_mul(2));
+        // 1. Center body and left/right straight edges (non-overlapping with top/bottom rounded cap bands)
         let mid_h = rect.size.height.saturating_sub(u32::from(r).saturating_mul(2));
 
-        if let Some(bg) = fill {
-            // Center rectangle (excluding left/right border widths)
-            let inner_mid_w = rect.size.width.saturating_sub(u32::from(bw).saturating_mul(2));
-            if mid_h > 0 && inner_mid_w > 0 {
-                self.fill_rect(
+        if mid_h > 0 {
+            let body_top = rect.top().saturating_add(r_i32);
+            if let Some(bc) = border_color {
+                fill_rect_with_alpha(
+                    self,
+                    Rect::new(rect.left(), body_top, u32::from(bw), mid_h),
+                    bc,
+                )?;
+                fill_rect_with_alpha(
+                    self,
                     Rect::new(
-                        rect.left().saturating_add(bw_i32),
-                        rect.top().saturating_add(r_i32),
-                        inner_mid_w,
+                        rect.right().saturating_sub(bw_i32),
+                        body_top,
+                        u32::from(bw),
                         mid_h,
                     ),
-                    bg,
+                    bc,
                 )?;
+                // Handle thick borders where bw > r cleanly
+                let extra_bw = u32::from(bw).saturating_sub(u32::from(r));
+                let inner_mid_w = rect.size.width.saturating_sub(u32::from(bw).saturating_mul(2));
+                if extra_bw > 0 && inner_mid_w > 0 {
+                    let top_extra_h = extra_bw.min(mid_h);
+                    fill_rect_with_alpha(
+                        self,
+                        Rect::new(
+                            rect.left().saturating_add(bw_i32),
+                            body_top,
+                            inner_mid_w,
+                            top_extra_h,
+                        ),
+                        bc,
+                    )?;
+                    let bot_extra_h = extra_bw.min(mid_h.saturating_sub(top_extra_h));
+                    if bot_extra_h > 0 {
+                        fill_rect_with_alpha(
+                            self,
+                            Rect::new(
+                                rect.left().saturating_add(bw_i32),
+                                rect.bottom()
+                                    .saturating_sub(r_i32)
+                                    .saturating_sub(bot_extra_h as i32),
+                                inner_mid_w,
+                                bot_extra_h,
+                            ),
+                            bc,
+                        )?;
+                    }
+                }
             }
-            // Inner fill for top/bottom straight caps (excluding top/bottom border widths)
-            let cap_fill_h = u32::from(r).saturating_sub(u32::from(bw));
-            if mid_w > 0 && cap_fill_h > 0 {
-                let x = rect.left().saturating_add(r_i32);
-                self.fill_rect(
-                    Rect::new(x, rect.top().saturating_add(bw_i32), mid_w, cap_fill_h),
-                    bg,
-                )?;
-                self.fill_rect(
-                    Rect::new(x, rect.bottom().saturating_sub(r_i32), mid_w, cap_fill_h),
-                    bg,
-                )?;
+            if let Some(bg) = fill {
+                let inner_mid_w = rect.size.width.saturating_sub(u32::from(bw).saturating_mul(2));
+                let cap_inset = u32::from(r.max(bw));
+                let fill_mid_h = rect.size.height.saturating_sub(cap_inset.saturating_mul(2));
+                if fill_mid_h > 0 && inner_mid_w > 0 {
+                    fill_rect_with_alpha(
+                        self,
+                        Rect::new(
+                            rect.left().saturating_add(bw_i32),
+                            rect.top().saturating_add(cap_inset as i32),
+                            inner_mid_w,
+                            fill_mid_h,
+                        ),
+                        bg,
+                    )?;
+                }
             }
         }
 
-        if let Some(bc) = border_color {
-            if mid_w > 0 {
-                let x = rect.left().saturating_add(r_i32);
-                self.fill_rect(Rect::new(x, rect.top(), mid_w, u32::from(bw)), bc)?;
-                self.fill_rect(
-                    Rect::new(x, rect.bottom().saturating_sub(bw_i32), mid_w, u32::from(bw)),
-                    bc,
-                )?;
-            }
-            if mid_h > 0 {
-                let y = rect.top().saturating_add(r_i32);
-                self.fill_rect(Rect::new(rect.left(), y, u32::from(bw), mid_h), bc)?;
-                self.fill_rect(
-                    Rect::new(rect.right().saturating_sub(bw_i32), y, u32::from(bw), mid_h),
-                    bc,
-                )?;
-            }
+        // Cull top / bottom corner bands completely if outside the active raster clip band
+        let draw_top_band =
+            rect.top() < visible.bottom() && rect.top().saturating_add(r_i32) > visible.top();
+        let draw_bot_band = rect.bottom().saturating_sub(r_i32) < visible.bottom()
+            && rect.bottom() > visible.top();
+        if !draw_top_band && !draw_bot_band {
+            return Ok(());
         }
 
-        // 2. Four rounded corner regions (45-degree diagonal symmetry: 1 calculation reused for 8 pixels, bit-identical quality at half the compute)
+        let vis_top = visible.top();
+        let vis_bot = visible.bottom();
+
+        // 2. Top & bottom rounded cap bands: narrow-band SDF + merged horizontal `fill_rect` spans
+        //    (interior corner pixels + straight cap share a single burst `fill_rect` per scanline).
         #[cfg(not(feature = "fast-shapes"))]
         {
+            let outer_lim = i64::from(r_i32) * 256 + 128;
+            let outer_lim_sq = (outer_lim * outer_lim) as u64;
+            let outer_solid_lim = (i64::from(r_i32) * 256 - 127).max(0);
+            let outer_solid_lim_sq = (outer_solid_lim * outer_solid_lim) as u64;
+            let solid_r = if border_color.is_some() { inner_r } else { r_i32 };
+            let solid_lim = (i64::from(solid_r) * 256 - 127).max(0);
+            let solid_lim_sq = (solid_lim * solid_lim) as u64;
+
             for dy in 0..r_i32 {
-                for dx in dy..r_i32 {
-                    let dist = corner_sdf_dist_fp(dx, dy, r_i32);
+                let top_y = rect.top().saturating_add(dy);
+                let bot_y = rect.bottom().saturating_sub(1).saturating_sub(dy);
+                let do_top = draw_top_band && top_y >= vis_top && top_y < vis_bot;
+                let do_bot = draw_bot_band && bot_y >= vis_top && bot_y < vis_bot;
+                if !do_top && !do_bot {
+                    continue;
+                }
+
+                let py = i64::from(r_i32.saturating_sub(dy)) * 256 - 128;
+                let py_sq = (py * py) as u64;
+                let in_border_cap = border_color.is_some() && dy < bw_i32;
+                let mut span_dx: Option<i32> = None;
+
+                for dx in 0..r_i32 {
+                    let px = i64::from(r_i32.saturating_sub(dx)) * 256 - 128;
+                    let dist_sq = (px * px) as u64 + py_sq;
+                    if dist_sq >= outer_lim_sq {
+                        continue;
+                    }
+
+                    // Solid span fast-path: remaining corner + straight middle + mirrored corner in 1 fill_rect
+                    if in_border_cap {
+                        if dist_sq <= outer_solid_lim_sq {
+                            span_dx = Some(dx);
+                            break;
+                        }
+                    } else if solid_r > 0 && dist_sq <= solid_lim_sq {
+                        span_dx = Some(dx);
+                        break;
+                    }
+
+                    // Narrow 1-2px AA / border ring edge only
+                    let dist = if dist_sq <= u64::from(u32::MAX) {
+                        (dist_sq as u32).isqrt() as i32
+                    } else {
+                        dist_sq.isqrt() as i32
+                    };
                     let outer_alpha = sdf_coverage(dist, r_i32);
                     if outer_alpha == 0 {
                         continue;
                     }
 
-                    let (fg, alpha) = match (fill, border_color) {
-                        (Some(bg), Some(bc)) => {
-                            let inner_alpha = sdf_coverage(dist, inner_r);
-                            (Color::blend(bc, bg, inner_alpha), outer_alpha)
+                    let (fg, alpha) = if in_border_cap {
+                        if let Some(bc) = border_color {
+                            (bc, mul_alpha(outer_alpha, bc.a))
+                        } else {
+                            continue;
                         }
-                        (Some(bg), None) => (bg, outer_alpha),
-                        (None, Some(bc)) => {
-                            let inner_alpha = sdf_coverage(dist, inner_r);
-                            (bc, outer_alpha.saturating_sub(inner_alpha))
-                        }
-                        (None, None) => continue,
+                    } else {
+                        let inner_alpha = if border_color.is_some() {
+                            sdf_coverage(dist, inner_r)
+                        } else {
+                            0
+                        };
+                        let Some(res) = blend_shape_edge(fill, border_color, outer_alpha, inner_alpha)
+                        else {
+                            continue;
+                        };
+                        res
                     };
-
                     if alpha == 0 {
                         continue;
                     }
 
-                    plot_4_corners_blend(self, rect, dx, dy, fg, alpha)?;
-                    if dx != dy {
-                        plot_4_corners_blend(self, rect, dy, dx, fg, alpha)?;
+                    let lx = rect.left().saturating_add(dx);
+                    let rx = rect.right().saturating_sub(1).saturating_sub(dx);
+                    if alpha == 255 {
+                        let opaque = Color::rgb(fg.r, fg.g, fg.b);
+                        if do_top {
+                            self.draw_pixel(Point::new(lx, top_y), opaque)?;
+                            self.draw_pixel(Point::new(rx, top_y), opaque)?;
+                        }
+                        if do_bot {
+                            self.draw_pixel(Point::new(lx, bot_y), opaque)?;
+                            self.draw_pixel(Point::new(rx, bot_y), opaque)?;
+                        }
+                    } else {
+                        if do_top {
+                            self.blend_pixel(Point::new(lx, top_y), fg, alpha)?;
+                            self.blend_pixel(Point::new(rx, top_y), fg, alpha)?;
+                        }
+                        if do_bot {
+                            self.blend_pixel(Point::new(lx, bot_y), fg, alpha)?;
+                            self.blend_pixel(Point::new(rx, bot_y), fg, alpha)?;
+                        }
+                    }
+                }
+
+                // Emit merged horizontal solid span across corner interior + straight cap
+                let span_color = if in_border_cap { border_color } else { fill };
+                if let Some(col) = span_color {
+                    let start_dx = span_dx.unwrap_or(r_i32);
+                    let span_w = rect
+                        .size
+                        .width
+                        .saturating_sub((start_dx as u32).saturating_mul(2));
+                    if span_w > 0 {
+                        let sx = rect.left().saturating_add(start_dx);
+                        if do_top {
+                            fill_rect_with_alpha(self, Rect::new(sx, top_y, span_w, 1), col)?;
+                        }
+                        if do_bot {
+                            fill_rect_with_alpha(self, Rect::new(sx, bot_y, span_w, 1), col)?;
+                        }
                     }
                 }
             }
         }
         #[cfg(feature = "fast-shapes")]
         {
-            // Fast integer mode: zero isqrt, zero blending; ideal for low-clock MCUs and 1-bit monochrome displays
+            // Fast scanline-span mode: zero isqrt, zero draw_pixel, 100% horizontal fill_rect bursts
             let r_sq = (i64::from(r_i32) * 2).pow(2);
             let inner_sq = (i64::from(inner_r) * 2).pow(2);
             for dy in 0..r_i32 {
+                let top_y = rect.top().saturating_add(dy);
+                let bot_y = rect.bottom().saturating_sub(1).saturating_sub(dy);
+                let do_top = draw_top_band && top_y >= vis_top && top_y < vis_bot;
+                let do_bot = draw_bot_band && bot_y >= vis_top && bot_y < vis_bot;
+                if !do_top && !do_bot {
+                    continue;
+                }
+
                 let py = i64::from(r_i32.saturating_sub(dy)) * 2 - 1;
                 let py_sq = py * py;
-                for dx in dy..r_i32 {
+                let mut dx_out = r_i32;
+                for dx in 0..r_i32 {
                     let px = i64::from(r_i32.saturating_sub(dx)) * 2 - 1;
-                    let d_sq = px * px + py_sq;
-                    if d_sq > r_sq {
-                        continue;
+                    if px * px + py_sq <= r_sq {
+                        dx_out = dx;
+                        break;
                     }
-                    let color = match (fill, border_color) {
-                        (Some(bg), Some(bc)) => {
-                            if d_sq <= inner_sq { bg } else { bc }
-                        }
-                        (Some(bg), None) => bg,
-                        (None, Some(bc)) => {
-                            if d_sq <= inner_sq {
-                                continue;
+                }
+
+                if let Some(bc) = border_color {
+                    if dy < bw_i32 {
+                        let span_w = rect
+                            .size
+                            .width
+                            .saturating_sub((dx_out as u32).saturating_mul(2));
+                        if span_w > 0 {
+                            let sx = rect.left().saturating_add(dx_out);
+                            if do_top {
+                                fill_rect_with_alpha(self, Rect::new(sx, top_y, span_w, 1), bc)?;
                             }
-                            bc
+                            if do_bot {
+                                fill_rect_with_alpha(self, Rect::new(sx, bot_y, span_w, 1), bc)?;
+                            }
                         }
-                        (None, None) => continue,
-                    };
-                    plot_4_corners_solid(self, rect, dx, dy, color)?;
-                    if dx != dy {
-                        plot_4_corners_solid(self, rect, dy, dx, color)?;
+                    } else {
+                        let mut dx_in = r_i32;
+                        for dx in dx_out..r_i32 {
+                            let px = i64::from(r_i32.saturating_sub(dx)) * 2 - 1;
+                            if px * px + py_sq <= inner_sq {
+                                dx_in = dx;
+                                break;
+                            }
+                        }
+                        let bw_span = dx_in.saturating_sub(dx_out) as u32;
+                        if bw_span > 0 {
+                            let lx = rect.left().saturating_add(dx_out);
+                            let rx = rect.right().saturating_sub(dx_in);
+                            if do_top {
+                                fill_rect_with_alpha(self, Rect::new(lx, top_y, bw_span, 1), bc)?;
+                                fill_rect_with_alpha(self, Rect::new(rx, top_y, bw_span, 1), bc)?;
+                            }
+                            if do_bot {
+                                fill_rect_with_alpha(self, Rect::new(lx, bot_y, bw_span, 1), bc)?;
+                                fill_rect_with_alpha(self, Rect::new(rx, bot_y, bw_span, 1), bc)?;
+                            }
+                        }
+                        if let Some(bg) = fill {
+                            let fill_w = rect
+                                .size
+                                .width
+                                .saturating_sub((dx_in as u32).saturating_mul(2));
+                            if fill_w > 0 {
+                                let fx = rect.left().saturating_add(dx_in);
+                                if do_top {
+                                    fill_rect_with_alpha(
+                                        self,
+                                        Rect::new(fx, top_y, fill_w, 1),
+                                        bg,
+                                    )?;
+                                }
+                                if do_bot {
+                                    fill_rect_with_alpha(
+                                        self,
+                                        Rect::new(fx, bot_y, fill_w, 1),
+                                        bg,
+                                    )?;
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(bg) = fill {
+                    let fill_w = rect
+                        .size
+                        .width
+                        .saturating_sub((dx_out as u32).saturating_mul(2));
+                    if fill_w > 0 {
+                        let fx = rect.left().saturating_add(dx_out);
+                        if do_top {
+                            fill_rect_with_alpha(self, Rect::new(fx, top_y, fill_w, 1), bg)?;
+                        }
+                        if do_bot {
+                            fill_rect_with_alpha(self, Rect::new(fx, bot_y, fill_w, 1), bg)?;
+                        }
                     }
                 }
             }
@@ -408,8 +653,13 @@ pub trait Renderer {
         if bbox.intersect(self.clip_bounds()).is_empty() {
             return Ok(());
         }
-        let bw = border.map_or(0u16, |(w, _)| w);
-        let border_color = border.and_then(|(w, c)| if w > 0 { Some(c) } else { None });
+        let fill = fill.filter(|c| c.a > 0);
+        let border_valid = border.filter(|&(w, c)| w > 0 && c.a > 0);
+        if fill.is_none() && border_valid.is_none() {
+            return Ok(());
+        }
+        let bw = border_valid.map_or(0u16, |(w, _)| w);
+        let border_color = border_valid.map(|(_, c)| c);
         let inner_r = r.saturating_sub(i32::from(bw)).max(0);
 
         // Narrow-band SDF + solid horizontal scanline fill:
@@ -440,8 +690,13 @@ pub trait Renderer {
                             let span = (((max_px - 128) / 256) + 1) as i32;
                             let span_w = (span as u32).saturating_mul(2);
                             let x0 = center.x.saturating_sub(span);
-                            self.fill_rect(Rect::new(x0, center.y.saturating_add(dy), span_w, 1), bg)?;
-                            self.fill_rect(
+                            fill_rect_with_alpha(
+                                self,
+                                Rect::new(x0, center.y.saturating_add(dy), span_w, 1),
+                                bg,
+                            )?;
+                            fill_rect_with_alpha(
+                                self,
                                 Rect::new(
                                     x0,
                                     center.y.saturating_sub(1).saturating_sub(dy),
@@ -476,26 +731,24 @@ pub trait Renderer {
                     if dist_sq >= outer_lim_sq {
                         break;
                     }
-                    let dist = (dist_sq as u64).isqrt() as i32;
+                    let dist = if (dist_sq as u64) <= u64::from(u32::MAX) {
+                        (dist_sq as u32).isqrt() as i32
+                    } else {
+                        (dist_sq as u64).isqrt() as i32
+                    };
                     let outer_alpha = sdf_coverage(dist, r);
                     if outer_alpha == 0 {
                         continue;
                     }
 
-                    let (fg, alpha) = match (fill, border_color) {
-                        (Some(bg), Some(bc)) => {
-                            let inner_alpha = sdf_coverage(dist, inner_r);
-                            (Color::blend(bc, bg, inner_alpha), outer_alpha)
-                        }
-                        (Some(bg), None) => (bg, outer_alpha),
-                        (None, Some(bc)) => {
-                            let inner_alpha = sdf_coverage(dist, inner_r);
-                            (bc, outer_alpha.saturating_sub(inner_alpha))
-                        }
-                        (None, None) => continue,
+                    let inner_alpha = if border_color.is_some() {
+                        sdf_coverage(dist, inner_r)
+                    } else {
+                        0
                     };
-
-                    if alpha > 0 {
+                    if let Some((fg, alpha)) =
+                        blend_shape_edge(fill, border_color, outer_alpha, inner_alpha)
+                    {
                         plot_4_quadrants_blend(self, center, dx, dy, fg, alpha)?;
                     }
                 }
@@ -634,7 +887,7 @@ pub trait Renderer {
                     y0 = y0.saturating_add(sy);
                 }
             }
-            return Ok(());
+            Ok(())
         }
 
         #[cfg(not(feature = "fast-shapes"))]
@@ -1079,52 +1332,70 @@ pub trait Renderer {
 
 #[inline]
 const fn mul_alpha(a: u8, b: u8) -> u8 {
-    if b == 255 {
-        a
-    } else if a == 255 {
-        b
-    } else {
-        ((a as u16 * b as u16 + 127) / 255) as u8
+    mul_alpha_fast(a, b)
+}
+
+#[inline]
+const fn lerp_u8_fast(a: u8, b: u8, t: u8) -> u8 {
+    if a == b {
+        return a;
+    }
+    let inv = 255u32 - t as u32;
+    let v = (a as u32 * inv) + (b as u32 * t as u32) + 128;
+    ((v + (v >> 8)) >> 8) as u8
+}
+
+#[inline]
+fn fill_rect_with_alpha<R: Renderer + ?Sized>(
+    r: &mut R,
+    rect: Rect,
+    color: Color,
+) -> Result<(), R::Error> {
+    match color.a {
+        0 => Ok(()),
+        255 => r.fill_rect(rect, color),
+        _ => r.fill_rect_alpha(rect, color),
     }
 }
 
 #[cfg(not(feature = "fast-shapes"))]
 #[inline]
-fn plot_4_corners_blend<R: Renderer + ?Sized>(
-    r: &mut R,
-    rect: Rect,
-    dx: i32,
-    dy: i32,
-    fg: Color,
-    alpha: u8,
-) -> Result<(), R::Error> {
-    let lx = rect.left().saturating_add(dx);
-    let rx = rect.right().saturating_sub(1).saturating_sub(dx);
-    let ty = rect.top().saturating_add(dy);
-    let by = rect.bottom().saturating_sub(1).saturating_sub(dy);
-    r.blend_pixel(Point::new(lx, ty), fg, alpha)?;
-    r.blend_pixel(Point::new(rx, ty), fg, alpha)?;
-    r.blend_pixel(Point::new(lx, by), fg, alpha)?;
-    r.blend_pixel(Point::new(rx, by), fg, alpha)
-}
-
-#[cfg(feature = "fast-shapes")]
-#[inline]
-fn plot_4_corners_solid<R: Renderer + ?Sized>(
-    r: &mut R,
-    rect: Rect,
-    dx: i32,
-    dy: i32,
-    color: Color,
-) -> Result<(), R::Error> {
-    let lx = rect.left().saturating_add(dx);
-    let rx = rect.right().saturating_sub(1).saturating_sub(dx);
-    let ty = rect.top().saturating_add(dy);
-    let by = rect.bottom().saturating_sub(1).saturating_sub(dy);
-    r.draw_pixel(Point::new(lx, ty), color)?;
-    r.draw_pixel(Point::new(rx, ty), color)?;
-    r.draw_pixel(Point::new(lx, by), color)?;
-    r.draw_pixel(Point::new(rx, by), color)
+const fn blend_shape_edge(
+    fill: Option<Color>,
+    border: Option<Color>,
+    outer_alpha: u8,
+    inner_alpha: u8,
+) -> Option<(Color, u8)> {
+    match (fill, border) {
+        (Some(bg), Some(bc)) => {
+            if bg.a == 255 && bc.a == 255 {
+                Some((Color::blend(bc, bg, inner_alpha), outer_alpha))
+            } else {
+                let fill_cov = mul_alpha(inner_alpha, bg.a);
+                let border_cov = mul_alpha(outer_alpha.saturating_sub(inner_alpha), bc.a);
+                let total = fill_cov.saturating_add(border_cov);
+                if total == 0 {
+                    None
+                } else if border_cov == 0 {
+                    Some((bg, fill_cov))
+                } else if fill_cov == 0 {
+                    Some((bc, border_cov))
+                } else {
+                    let mix = (((fill_cov as u32).saturating_mul(255)) / (total as u32)) as u8;
+                    Some((Color::blend(bc, bg, mix), total))
+                }
+            }
+        }
+        (Some(bg), None) => {
+            let a = mul_alpha(outer_alpha, bg.a);
+            if a == 0 { None } else { Some((bg, a)) }
+        }
+        (None, Some(bc)) => {
+            let a = mul_alpha(outer_alpha.saturating_sub(inner_alpha), bc.a);
+            if a == 0 { None } else { Some((bc, a)) }
+        }
+        (None, None) => None,
+    }
 }
 
 #[cfg(not(feature = "fast-shapes"))]
@@ -1154,12 +1425,22 @@ fn plot_4_quadrants_solid<R: Renderer + ?Sized>(
     dy: i32,
     color: Color,
 ) -> Result<(), R::Error> {
+    if color.a == 0 {
+        return Ok(());
+    }
     let ndx = (-1i32).saturating_sub(dx);
     let ndy = (-1i32).saturating_sub(dy);
-    r.draw_pixel(center.offset(dx, dy), color)?;
-    r.draw_pixel(center.offset(ndx, dy), color)?;
-    r.draw_pixel(center.offset(dx, ndy), color)?;
-    r.draw_pixel(center.offset(ndx, ndy), color)
+    if color.a == 255 {
+        r.draw_pixel(center.offset(dx, dy), color)?;
+        r.draw_pixel(center.offset(ndx, dy), color)?;
+        r.draw_pixel(center.offset(dx, ndy), color)?;
+        r.draw_pixel(center.offset(ndx, ndy), color)
+    } else {
+        r.blend_pixel(center.offset(dx, dy), color, color.a)?;
+        r.blend_pixel(center.offset(ndx, dy), color, color.a)?;
+        r.blend_pixel(center.offset(dx, ndy), color, color.a)?;
+        r.blend_pixel(center.offset(ndx, ndy), color, color.a)
+    }
 }
 
 /// Computes fixed-point distance from a corner pixel center to the arc center (1 pixel = 256 units, pure integer `isqrt`).
@@ -1326,14 +1607,20 @@ impl<R: Renderer, const DEPTH: usize> Renderer for ClippedRenderer<'_, R, DEPTH>
     #[inline]
     fn draw_pixel(&mut self, pos: Point, color: Color) -> Result<(), Self::Error> {
         let opacity = self.effective_opacity;
-        if opacity == 0 || !self.effective_clip.contains(pos) {
+        let eff = if opacity == 255 {
+            color.a
+        } else if color.a == 255 {
+            opacity
+        } else {
+            mul_alpha(color.a, opacity)
+        };
+        if eff == 0 || !self.effective_clip.contains(pos) {
             return Ok(());
         }
-        if opacity == 255 {
+        if eff == 255 {
             self.inner.draw_pixel(pos, color)
         } else {
-            self.inner
-                .blend_pixel(pos, color, mul_alpha(color.a, opacity))
+            self.inner.blend_pixel(pos, color, eff)
         }
     }
 
@@ -1356,24 +1643,82 @@ impl<R: Renderer, const DEPTH: usize> Renderer for ClippedRenderer<'_, R, DEPTH>
 
     fn fill_rect(&mut self, rect: Rect, color: Color) -> Result<(), Self::Error> {
         let opacity = self.effective_opacity;
-        if opacity == 0 {
+        let eff = if opacity == 255 {
+            color.a
+        } else if color.a == 255 {
+            opacity
+        } else {
+            mul_alpha(color.a, opacity)
+        };
+        if eff == 0 {
             return Ok(());
         }
         let clipped = rect.intersect(self.effective_clip);
         if clipped.is_empty() {
             return Ok(());
         }
-        if opacity == 255 {
+        if eff == 255 {
             self.inner.fill_rect(clipped, color)
         } else {
-            let eff = mul_alpha(color.a, opacity);
-            if eff == 0 {
-                return Ok(());
-            }
-            for y in clipped.top()..clipped.bottom() {
-                for x in clipped.left()..clipped.right() {
-                    self.inner.blend_pixel(Point::new(x, y), color, eff)?;
-                }
+            self.inner
+                .fill_rect_alpha(clipped, Color::rgba(color.r, color.g, color.b, eff))
+        }
+    }
+
+    fn fill_rect_alpha(&mut self, rect: Rect, color: Color) -> Result<(), Self::Error> {
+        let opacity = self.effective_opacity;
+        let eff = mul_alpha(color.a, opacity);
+        if eff == 0 {
+            return Ok(());
+        }
+        let clipped = rect.intersect(self.effective_clip);
+        if clipped.is_empty() {
+            return Ok(());
+        }
+        if eff == 255 {
+            self.inner.fill_rect(clipped, Color::rgb(color.r, color.g, color.b))
+        } else {
+            self.inner
+                .fill_rect_alpha(clipped, Color::rgba(color.r, color.g, color.b, eff))
+        }
+    }
+
+    fn blit_rgb565_row(&mut self, origin: Point, pixels_be: &[u8]) -> Result<(), Self::Error> {
+        let opacity = self.effective_opacity;
+        if opacity == 0 {
+            return Ok(());
+        }
+        let clip = self.effective_clip;
+        if origin.y < clip.top() || origin.y >= clip.bottom() {
+            return Ok(());
+        }
+        let px_count = (pixels_be.len() / 2) as i32;
+        if px_count <= 0 {
+            return Ok(());
+        }
+        let row_end = origin.x.saturating_add(px_count);
+        let vis_l = origin.x.max(clip.left());
+        let vis_r = row_end.min(clip.right());
+        if vis_l >= vis_r {
+            return Ok(());
+        }
+        let skip = (vis_l.saturating_sub(origin.x)) as usize;
+        let take = (vis_r.saturating_sub(vis_l)) as usize;
+        let byte_start = skip.saturating_mul(2);
+        let byte_end = byte_start.saturating_add(take.saturating_mul(2));
+        let Some(sub) = pixels_be.get(byte_start..byte_end) else {
+            return Ok(());
+        };
+        if opacity == 255 {
+            self.inner
+                .blit_rgb565_row(Point::new(vis_l, origin.y), sub)
+        } else {
+            let mut x = vis_l;
+            let (chunks, _) = sub.as_chunks::<2>();
+            for &[hi, lo] in chunks {
+                let c = Color::from_rgb565(Rgb565(u16::from_be_bytes([hi, lo])));
+                self.inner.blend_pixel(Point::new(x, origin.y), c, opacity)?;
+                x = x.saturating_add(1);
             }
             Ok(())
         }
@@ -1416,7 +1761,7 @@ impl<R: Renderer, const DEPTH: usize> Renderer for ClippedRenderer<'_, R, DEPTH>
         color: Color,
     ) -> Result<(), Self::Error> {
         let opacity = self.effective_opacity;
-        if opacity == 0 {
+        if opacity == 0 || color.a == 0 {
             return Ok(());
         }
         let scale = BuiltinFontMeasurer::scale(font) as i32;
@@ -1425,7 +1770,7 @@ impl<R: Renderer, const DEPTH: usize> Renderer for ClippedRenderer<'_, R, DEPTH>
         if origin.y >= clip.bottom() || origin.y.saturating_add(line_h) <= clip.top() {
             return Ok(());
         }
-        if opacity == 255 && scale == 1 {
+        if opacity == 255 && color.a == 255 && scale == 1 {
             self.inner
                 .draw_text_clipped(origin, text, font, color, clip)
         } else {

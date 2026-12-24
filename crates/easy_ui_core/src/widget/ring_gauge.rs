@@ -1,12 +1,12 @@
 //! `RingGauge` circular gauge widget (integer-only 256-level antialiased SDF ring + smooth animation + center value).
 
 use crate::anim::{Animated, Easing};
-use crate::geometry::{Point, Rect, Size};
+use crate::geometry::{CompactRect, Point, Rect, Size};
 use crate::layout::{LayoutCtx, RenderCtx};
-use crate::render::Renderer;
+use crate::render::{DirtyRegion, Renderer};
 use crate::style::{FontId, Style, StyleRef, Styled};
 use crate::theme::{ColorToken, ColorValue};
-use crate::widget::progress_bar::format_percent;
+use crate::widget::progress_bar::{format_percent, ratio_permille_u16};
 use crate::widget::traits::Widget;
 
 /// Embedded circular gauge widget (sweeps clockwise from 12 o'clock with integer-only 256-level antialiasing and `.static_style(&'static Style)`).
@@ -18,7 +18,8 @@ pub struct RingGauge<'a, State, S: StyleRef = Style> {
     show_percent: bool,
     ring_color: Option<ColorValue>,
     track_color: Option<ColorValue>,
-    anim_permille: Animated<u32>,
+    anim_permille: Animated<u16>,
+    last_rect: CompactRect,
     initialized: bool,
     style: S,
 }
@@ -36,6 +37,7 @@ impl<'a, State> RingGauge<'a, State, Style> {
             ring_color: None,
             track_color: None,
             anim_permille: Animated::new(0, 220, Easing::EaseOutCubic),
+            last_rect: CompactRect::ZERO,
             initialized: false,
             style: Style::new(),
         }
@@ -58,6 +60,7 @@ impl<'a, State, S: StyleRef> RingGauge<'a, State, S> {
             ring_color: self.ring_color,
             track_color: self.track_color,
             anim_permille: self.anim_permille,
+            last_rect: self.last_rect,
             initialized: self.initialized,
             style,
         }
@@ -137,8 +140,9 @@ impl<State, Msg, S: StyleRef> Widget<State, Msg> for RingGauge<'_, State, S> {
         rect: Rect,
         ctx: &mut RenderCtx<'_, '_, R>,
     ) -> Result<(), R::Error> {
+        self.last_rect = CompactRect::from_rect(rect);
         let val = (self.value_fn)(state).min(self.max);
-        let target = ((u64::from(val) * 1000) / u64::from(self.max.max(1))) as u32;
+        let target = ratio_permille_u16(val, self.max);
         if !self.initialized {
             self.anim_permille.snap(target);
             self.initialized = true;
@@ -162,7 +166,7 @@ impl<State, Msg, S: StyleRef> Widget<State, Msg> for RingGauge<'_, State, S> {
         let outer_fp = outer_r * 256;
         #[cfg(not(feature = "fast-shapes"))]
         let inner_fp = inner_r * 256;
-        let sweep_permille = self.anim_permille.current();
+        let sweep_permille = u32::from(self.anim_permille.current());
 
         let track_c = self
             .track_color
@@ -306,6 +310,23 @@ impl<State, Msg, S: StyleRef> Widget<State, Msg> for RingGauge<'_, State, S> {
 
     fn tick(&mut self, dt_ms: u32) -> bool {
         self.anim_permille.tick(dt_ms)
+    }
+
+    fn tick_dirty(&mut self, dt_ms: u32, dirty: &mut DirtyRegion<8>) -> bool {
+        if self.anim_permille.tick(dt_ms) {
+            if self.last_rect.is_empty() {
+                dirty.mark_full();
+            } else {
+                dirty.mark_rect(self.last_rect.to_rect());
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn next_tick_in_ms(&self) -> Option<u32> {
+        self.anim_permille.next_tick_in_ms()
     }
 }
 

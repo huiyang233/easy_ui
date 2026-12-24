@@ -74,10 +74,22 @@ pub trait Styled: Sized {
         self
     }
 
-    /// Sets the flex grow weight.
+    /// Sets the flex grow weight (adds remaining parent space on top of measured size).
     #[must_use]
     fn flex_grow(mut self, grow: u8) -> Self {
         self.style_mut().flex_grow = grow;
+        self
+    }
+
+    /// Sets flex grow weight with a zero main-axis basis (CSS `flex: <grow>` shorthand).
+    ///
+    /// Distributes parent main-axis space proportionally across siblings without requiring
+    /// `.width(0.px())` in a `Row` or `.height(0.px())` in a `Column`.
+    #[must_use]
+    fn flex(mut self, grow: u8) -> Self {
+        let s = self.style_mut();
+        s.flex_grow = grow;
+        s.flex_basis_zero = grow > 0;
         self
     }
 
@@ -229,7 +241,7 @@ pub trait ScrollStyled: Sized {
 }
 
 /// Flex container layout trait implemented only by layout containers (`Flex` / `Column` / `Row` / `Container`).
-pub trait ContainerStyled: ScrollStyled {
+pub trait ContainerStyled: Sized {
     /// Returns a mutable reference to the container layout style.
     fn layout_style_mut(&mut self) -> &mut LayoutStyle;
 

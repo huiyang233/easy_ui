@@ -64,6 +64,13 @@ fn test_compile_time_image_macro_svg_png_jpg_bmp() {
     assert_eq!(SVG_ALPHA8.format, ImageFormat::Alpha8);
     assert_eq!(SVG_ALPHA8.pixels.len(), 20 * 20);
 
+    const SVG_ALPHA4: ImageData<'static> =
+        image!("tests/assets/check.svg", format = alpha4, size = (20, 20));
+    assert_eq!(SVG_ALPHA4.width, 20);
+    assert_eq!(SVG_ALPHA4.height, 20);
+    assert_eq!(SVG_ALPHA4.format, ImageFormat::Alpha4);
+    assert_eq!(SVG_ALPHA4.pixels.len(), (20 * 20) / 2);
+
     const SVG_MONO: ImageData<'static> =
         image!("tests/assets/check.svg", format = mono, size = (16, 16));
     assert_eq!(SVG_MONO.width, 16);
@@ -95,6 +102,7 @@ fn test_compile_time_image_macro_svg_png_jpg_bmp() {
     let state = ();
     let root = Row::new().gap(4.px()).children((
         Image::new(SVG_RGBA).size(20.px(), 20.px()),
+        Image::new(SVG_ALPHA4).size(20.px(), 20.px()).tint(ColorToken::Primary),
         Image::new(SVG_MONO).size(16.px(), 16.px()).tint(ColorToken::Primary),
         Image::new(PNG_AUTO).size(12.px(), 12.px()),
         Image::new(JPG_565).size(12.px(), 12.px()),
@@ -126,10 +134,10 @@ fn test_runtime_zero_copy_no_std_bmp_decoder() {
         ));
     }
     // Invalid input safely returns Err(AssetError::TruncatedData) without panicking
-    assert_eq!(
-        easy_ui_image::decode_bmp(b"NOT_A_BMP").unwrap_err(),
-        AssetError::TruncatedData
-    );
+    assert!(matches!(
+        easy_ui_image::decode_bmp(b"NOT_A_BMP"),
+        Err(AssetError::TruncatedData)
+    ));
 }
 
 #[cfg(feature = "runtime")]

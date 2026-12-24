@@ -41,10 +41,13 @@ panic-probe = { version = "1", features = ["print-defmt"] }
 static_cell = "2"
 
 [profile.release]
-opt-level = 3
-lto = "thin"
+opt-level = "s"
+lto = "fat"
 codegen-units = 1
 debug = 2
+
+[profile.release.package.easy_ui_soft]
+opt-level = 3
 
 [profile.dev]
 opt-level = 2

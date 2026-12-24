@@ -2,28 +2,33 @@
 
 use crate::anim::easing::{Animatable, Easing, FIXED_ONE};
 
-/// Embedded animated property container.
+/// Embedded animated property container (compact `u16` timers up to 65.5 s; pure 32-bit tick math).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Animated<T: Animatable + PartialEq> {
     start: T,
     current: T,
     target: T,
-    elapsed_ms: u32,
-    duration_ms: u32,
+    elapsed_ms: u16,
+    duration_ms: u16,
     easing: Easing,
     active: bool,
 }
 
 impl<T: Animatable + PartialEq> Animated<T> {
-    /// Creates an animation container resting at `initial`.
+    /// Creates an animation container resting at `initial` (`duration_ms` clamped to `u16::MAX` = 65.5 s).
     #[must_use]
     pub const fn new(initial: T, duration_ms: u32, easing: Easing) -> Self {
+        let dur = if duration_ms > u16::MAX as u32 {
+            u16::MAX
+        } else {
+            duration_ms as u16
+        };
         Self {
             start: initial,
             current: initial,
             target: initial,
             elapsed_ms: 0,
-            duration_ms,
+            duration_ms: dur,
             easing,
             active: false,
         }
@@ -58,18 +63,36 @@ impl<T: Animatable + PartialEq> Animated<T> {
         if !self.active {
             return false;
         }
-        self.elapsed_ms = self.elapsed_ms.saturating_add(dt_ms);
+        let dt = dt_ms.min(u32::from(u16::MAX)) as u16;
+        self.elapsed_ms = self.elapsed_ms.saturating_add(dt);
         let prev = self.current;
         if self.elapsed_ms >= self.duration_ms || self.duration_ms == 0 {
             self.current = self.target;
             self.active = false;
         } else {
-            let linear = ((u64::from(self.elapsed_ms) * u64::from(FIXED_ONE))
-                / u64::from(self.duration_ms)) as u16;
+            let linear = ((u32::from(self.elapsed_ms) * u32::from(FIXED_ONE))
+                / u32::from(self.duration_ms)) as u16;
             let eased = self.easing.apply(linear);
             self.current = T::lerp(self.start, self.target, eased);
         }
         self.current != prev
+    }
+
+    /// Returns the suggested next frame tick interval in milliseconds (`Some(16)` while active, `None` when idle).
+    #[must_use]
+    pub const fn next_tick_in_ms(&self) -> Option<u32> {
+        if self.active {
+            let rem = self.duration_ms.saturating_sub(self.elapsed_ms) as u32;
+            if rem == 0 {
+                Some(1)
+            } else if rem < 16 {
+                Some(rem)
+            } else {
+                Some(16)
+            }
+        } else {
+            None
+        }
     }
 
     /// Returns the current interpolated value.

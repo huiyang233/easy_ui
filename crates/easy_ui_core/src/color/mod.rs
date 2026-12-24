@@ -2,4 +2,5 @@
 
 mod formats;
 
+pub(crate) use formats::mul_alpha_fast;
 pub use formats::{Color, Mono, Rgb565};

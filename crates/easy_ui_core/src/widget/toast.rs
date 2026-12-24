@@ -4,11 +4,11 @@ use crate::color::Color;
 use crate::geometry::{Point, Rect, Size};
 use crate::input::{EventResult, UiEvent};
 use crate::layout::{EventCtx, LayoutCtx, RenderCtx};
-use crate::render::Renderer;
-use crate::style::{FontId, Style, Styled};
+use crate::render::{DirtyRegion, Renderer};
+use crate::style::{FontId, Style, StyleRef, Styled};
 use crate::theme::ColorToken;
 use crate::widget::text_input::TextBuf;
-use crate::widget::traits::Widget;
+use crate::widget::traits::{Widget, min_opt_ms};
 
 /// Semantic severity level for a toast notification.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -241,16 +241,37 @@ impl<const MAX: usize> ToastManager<MAX> {
 
         animating
     }
+
+    /// Returns milliseconds until the next toast animation frame or expiration (`None` when empty).
+    #[must_use]
+    pub fn next_tick_in_ms(&self) -> Option<u32> {
+        if self.len == 0 {
+            return None;
+        }
+        let vis = self.visible_count();
+        let mut next: Option<u32> = None;
+        for item in self.items.iter().take(vis).flatten() {
+            let elapsed = item.total_ms.saturating_sub(item.remaining_ms);
+            let step = if elapsed < 180 || item.remaining_ms <= 220 {
+                16u32.min(item.remaining_ms.max(1))
+            } else {
+                item.remaining_ms.saturating_sub(220).max(1)
+            };
+            next = min_opt_ms(next, Some(step));
+        }
+        next
+    }
 }
 
-/// Toast overlay wrapper: wraps the root page, renders toasts on top, and **never blocks underlying input events**.
-pub struct ToastOverlay<State, Content, const MAX: usize = 4> {
+/// Toast overlay wrapper: wraps the root page, renders toasts on top, and **never blocks underlying input events**
+/// (supports `.static_style(&'static Style)`).
+pub struct ToastOverlay<State, Content, const MAX: usize = 4, S: StyleRef = Style> {
     content: Content,
     manager_fn: fn(&State) -> &ToastManager<MAX>,
-    style: Style,
+    style: S,
 }
 
-impl<State, Content, const MAX: usize> ToastOverlay<State, Content, MAX> {
+impl<State, Content, const MAX: usize> ToastOverlay<State, Content, MAX, Style> {
     /// Wrap the root page widget with a toast overlay.
     #[must_use]
     pub const fn new(content: Content, manager_fn: fn(&State) -> &ToastManager<MAX>) -> Self {
@@ -262,7 +283,22 @@ impl<State, Content, const MAX: usize> ToastOverlay<State, Content, MAX> {
     }
 }
 
-impl<State, Content, const MAX: usize> Styled for ToastOverlay<State, Content, MAX> {
+impl<State, Content, const MAX: usize, S: StyleRef> ToastOverlay<State, Content, MAX, S> {
+    /// Replaces this overlay wrapper's style with a Flash-resident `&'static Style` pointer.
+    #[must_use]
+    pub fn static_style(
+        self,
+        style: &'static Style,
+    ) -> ToastOverlay<State, Content, MAX, &'static Style> {
+        ToastOverlay {
+            content: self.content,
+            manager_fn: self.manager_fn,
+            style,
+        }
+    }
+}
+
+impl<State, Content, const MAX: usize> Styled for ToastOverlay<State, Content, MAX, Style> {
     #[inline]
     fn style_mut(&mut self) -> &mut Style {
         &mut self.style
@@ -274,13 +310,13 @@ impl<State, Content, const MAX: usize> Styled for ToastOverlay<State, Content, M
     }
 }
 
-impl<State, Msg, Content, const MAX: usize> Widget<State, Msg>
-    for ToastOverlay<State, Content, MAX>
+impl<State, Msg, Content, const MAX: usize, S: StyleRef> Widget<State, Msg>
+    for ToastOverlay<State, Content, MAX, S>
 where
     Content: Widget<State, Msg>,
 {
     fn widget_style(&self) -> &Style {
-        &self.style
+        self.style.as_style()
     }
 
     fn measure(&self, state: &State, available: Size, ctx: &LayoutCtx<'_>) -> Size {
@@ -312,6 +348,14 @@ where
 
     fn tick(&mut self, dt_ms: u32) -> bool {
         self.content.tick(dt_ms)
+    }
+
+    fn tick_dirty(&mut self, dt_ms: u32, dirty: &mut DirtyRegion<8>) -> bool {
+        self.content.tick_dirty(dt_ms, dirty)
+    }
+
+    fn next_tick_in_ms(&self) -> Option<u32> {
+        self.content.next_tick_in_ms()
     }
 
     fn render_overlay<R: Renderer>(

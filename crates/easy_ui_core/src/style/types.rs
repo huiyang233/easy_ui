@@ -13,6 +13,10 @@ impl FontId {
     pub const SMALL: Self = Self(0);
     /// Medium heading font.
     pub const MEDIUM: Self = Self(1);
+    /// Large display / title font.
+    pub const LARGE: Self = Self(2);
+    /// Extra-large hero / numeric readout font.
+    pub const XLARGE: Self = Self(3);
 }
 
 /// Scroll axis direction.
@@ -557,6 +561,8 @@ pub struct Style {
     pub radius: u16,
     /// Flex grow weight (`0` means no automatic expansion).
     pub flex_grow: u8,
+    /// When `true` and `flex_grow > 0`, treats main-axis flex basis as `0` (CSS `flex: <grow>`).
+    pub flex_basis_zero: bool,
     /// Whether interaction is disabled (`Some(true)` inherits downward).
     pub disabled: Option<bool>,
     /// Visibility and layout participation (`Visible` / `Hidden` / `Gone`).
@@ -590,6 +596,7 @@ impl Style {
             font: None,
             radius: 0,
             flex_grow: 0,
+            flex_basis_zero: false,
             disabled: None,
             visibility: Visibility::Visible,
             text_align: None,
@@ -649,6 +656,13 @@ impl Style {
                 other.flex_grow
             } else {
                 self.flex_grow
+            },
+            flex_basis_zero: if other.flex_grow != 0 {
+                other.flex_basis_zero
+            } else if other.flex_basis_zero {
+                true
+            } else {
+                self.flex_basis_zero
             },
             disabled: match other.disabled {
                 Some(d) => Some(d),
@@ -713,10 +727,21 @@ impl Style {
         self
     }
 
-    /// Sets the flex grow weight.
+    /// Sets the flex grow weight (adds remaining parent space on top of measured size).
     #[must_use]
     pub const fn flex_grow(mut self, grow: u8) -> Self {
         self.flex_grow = grow;
+        self
+    }
+
+    /// Sets the flex grow weight with a zero main-axis basis (CSS `flex: <grow>` shorthand).
+    ///
+    /// Splits parent main-axis space strictly in proportion to each sibling's `flex` weight
+    /// without needing `.width(0.px())` in a `Row` or `.height(0.px())` in a `Column`.
+    #[must_use]
+    pub const fn flex(mut self, grow: u8) -> Self {
+        self.flex_grow = grow;
+        self.flex_basis_zero = grow > 0;
         self
     }
 

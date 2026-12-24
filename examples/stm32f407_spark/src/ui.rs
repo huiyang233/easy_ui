@@ -3,8 +3,10 @@
 use easy_ui_core::prelude::*;
 
 /// Physical LCD width (240 px).
+#[allow(dead_code)]
 pub const SCREEN_WIDTH: u32 = 240;
 /// Physical LCD height (240 px).
+#[allow(dead_code)]
 pub const SCREEN_HEIGHT: u32 = 240;
 
 #[cfg(feature = "euf-font")]
@@ -96,6 +98,7 @@ const BALL_COUNT: usize = 12;
 
 /// Application state shared between hardware tasks / desktop simulator and the UI tree.
 pub struct DashboardState {
+    #[allow(dead_code)]
     pub dark_mode: bool,
     pub active_tab: usize,
     pub wifi_enabled: bool,
@@ -156,6 +159,7 @@ impl DashboardState {
     }
 
     /// Appends a new CPU telemetry reading to the rolling 16-sample sparkline history.
+    #[allow(dead_code)]
     pub fn push_cpu_sample(&mut self, val: u32) {
         self.cpu_history.rotate_left(1);
         if let Some(last) = self.cpu_history.last_mut() {

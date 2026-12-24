@@ -17,19 +17,19 @@ pub enum PageTransition {
     Fade,
 }
 
-/// Compact internal animation state driving a [`PageTransition`] (`0..=1000` fixed-point progress).
+/// Compact internal animation state driving a [`PageTransition`] (`0..=1000` fixed-point `u16` progress).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TransitionState {
+    progress: Animated<u16>,
     kind: PageTransition,
-    progress: Animated<i32>,
-    direction: i32,
+    direction: i8,
 }
 
 impl TransitionState {
     pub(crate) const fn new(kind: PageTransition) -> Self {
         Self {
-            kind,
             progress: Animated::new(1000, 220, Easing::EaseOutCubic),
+            kind,
             direction: 1,
         }
     }
@@ -54,25 +54,29 @@ impl TransitionState {
         self.progress.tick(dt_ms)
     }
 
+    pub(crate) const fn next_tick_in_ms(&self) -> Option<u32> {
+        if matches!(self.kind, PageTransition::None) {
+            return None;
+        }
+        self.progress.next_tick_in_ms()
+    }
+
     /// Computes the `(draw_rect, optional_opacity)` for the current transition progress.
     pub(crate) fn transform(&self, rect: Rect) -> (Rect, Option<u8>) {
         if matches!(self.kind, PageTransition::None) || !self.progress.is_active() {
             return (rect, None);
         }
-        let p = self.progress.current().clamp(0, 1000);
+        let p = i32::from(self.progress.current().min(1000));
         let rem = 1000 - p;
+        let dir = i32::from(self.direction);
         match self.kind {
             PageTransition::None => (rect, None),
             PageTransition::SlideHorizontal => {
-                let dx = self
-                    .direction
-                    .saturating_mul((rem.saturating_mul(rect.size.width as i32)) / 1000);
+                let dx = dir.saturating_mul((rem.saturating_mul(rect.size.width as i32)) / 1000);
                 (rect.translate(dx, 0), None)
             }
             PageTransition::SlideVertical => {
-                let dy = self
-                    .direction
-                    .saturating_mul((rem.saturating_mul(rect.size.height as i32)) / 1000);
+                let dy = dir.saturating_mul((rem.saturating_mul(rect.size.height as i32)) / 1000);
                 (rect.translate(0, dy), None)
             }
             PageTransition::Fade => {

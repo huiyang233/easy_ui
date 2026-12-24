@@ -1,30 +1,62 @@
-//! Zero-copy dynamic list widgets (e.g., Wi-Fi lists) that render only visible rows with smooth scrolling.
+//! Zero-copy dynamic list widgets (e.g., Wi-Fi lists) that render only visible rows in `O(visible)` time with smooth scrolling.
 
 use core::marker::PhantomData;
 
-use crate::geometry::{Edges, Point, Px, Rect, Size};
+use crate::geometry::{CompactRect, Edges, Point, Px, Rect, Size};
 use crate::input::{EventResult, NavEvent, PointerEvent, UiEvent};
 use crate::layout::{EventCtx, LayoutCtx, RenderCtx, ScrollState};
-use crate::render::{Renderer, render_box};
+use crate::render::{DirtyRegion, Renderer, render_box};
 use crate::style::{Axis, Overflow, ScrollStyled, Style, StyleRef, Styled};
 use crate::theme::{ColorToken, ColorValue};
 use crate::widget::canvas::CanvasPainter;
 use crate::widget::flex::draw_vertical_scrollbar;
 use crate::widget::traits::Widget;
 
+/// Computes the exact half-open visible row index range `[start, end)` intersecting `vis`
+/// inside `content` in `O(1)` time (avoiding `O(N)` loops over off-screen items).
+#[inline]
+fn visible_row_range(
+    len: usize,
+    stride: u32,
+    scroll_y: i32,
+    content: Rect,
+    vis: Rect,
+) -> (usize, usize) {
+    if len == 0 || stride == 0 || vis.is_empty() {
+        return (0, 0);
+    }
+    let vis_top_local = vis.top().saturating_sub(content.top()).saturating_add(scroll_y);
+    let vis_bot_local = vis
+        .bottom()
+        .saturating_sub(content.top())
+        .saturating_add(scroll_y);
+    if vis_bot_local <= 0 {
+        return (0, 0);
+    }
+    let start = ((vis_top_local.max(0) as u32) / stride) as usize;
+    let end = ((((vis_bot_local.saturating_sub(1)) as u32) / stride) as usize)
+        .saturating_add(1)
+        .min(len);
+    (start.min(end), end)
+}
+
 /// Zero-copy dynamic list widget.
 ///
 /// Borrows `&[Item]` from `&State` via a function pointer without heap-allocating child widgets,
-/// and renders only the rows visible within the viewport.
+/// and renders only the rows visible within the viewport (`O(visible)` per frame).
 pub struct ListView<State, Item, Msg, S: StyleRef = Style> {
     data_fn: fn(&State) -> &[Item],
     label_fn: fn(&Item) -> &str,
     on_select: Option<fn(usize) -> Msg>,
     on_select_state: Option<fn(&mut State, usize)>,
+    empty_text: &'static str,
     item_height: u16,
     item_gap: u16,
     scroll: ScrollState,
     overflow: Overflow,
+    confirm_to_scroll: bool,
+    active_index: u16,
+    last_rect: CompactRect,
     style: S,
     _marker: PhantomData<fn() -> Item>,
 }
@@ -41,10 +73,14 @@ impl<State, Item, Msg> ListView<State, Item, Msg, Style> {
             label_fn,
             on_select: None,
             on_select_state: None,
+            empty_text: "No items",
             item_height: 28,
             item_gap: 4,
             scroll: ScrollState::new(),
             overflow: Overflow::Auto(Axis::Vertical),
+            confirm_to_scroll: false,
+            active_index: 0,
+            last_rect: CompactRect::ZERO,
             style: Style::new()
                 .padding(Edges::all(4))
                 .bg_token(ColorToken::Surface)
@@ -67,13 +103,33 @@ impl<State, Item, Msg, S: StyleRef> ListView<State, Item, Msg, S> {
             label_fn: self.label_fn,
             on_select: self.on_select,
             on_select_state: self.on_select_state,
+            empty_text: self.empty_text,
             item_height: self.item_height,
             item_gap: self.item_gap,
             scroll: self.scroll,
             overflow: self.overflow,
+            confirm_to_scroll: self.confirm_to_scroll,
+            active_index: self.active_index,
+            last_rect: self.last_rect,
             style,
             _marker: PhantomData,
         }
+    }
+
+    /// When `true`, the entire list occupies a single focus slot so encoder navigation skips
+    /// past long lists in one step; press `Confirm` to enter edit mode and scroll/select rows,
+    /// and press `Back` (or long-press `Confirm`) to exit back to outer navigation.
+    #[must_use]
+    pub const fn confirm_to_scroll(mut self, enabled: bool) -> Self {
+        self.confirm_to_scroll = enabled;
+        self
+    }
+
+    /// Sets the placeholder text displayed when the list is empty (defaults to `"No items"`).
+    #[must_use]
+    pub const fn empty_text(mut self, text: &'static str) -> Self {
+        self.empty_text = text;
+        self
     }
 
     /// Sets the height of each row.
@@ -156,12 +212,20 @@ impl<State, Item, Msg, S: StyleRef> Widget<State, Msg> for ListView<State, Item,
             .saturating_add(style.padding.vertical());
         Size::new(
             style.width.resolve(available.width).unwrap_or(available.width),
-            style.height.resolve(available.height).unwrap_or(content_h.min(available.height)),
+            style
+                .height
+                .resolve(available.height)
+                .unwrap_or(content_h.min(available.height)),
         )
     }
 
     fn focus_count(&self, state: &State) -> usize {
-        (self.data_fn)(state).len()
+        let len = (self.data_fn)(state).len();
+        if self.confirm_to_scroll {
+            usize::from(len > 0)
+        } else {
+            len
+        }
     }
 
     fn render<R: Renderer>(
@@ -170,6 +234,7 @@ impl<State, Item, Msg, S: StyleRef> Widget<State, Msg> for ListView<State, Item,
         rect: Rect,
         ctx: &mut RenderCtx<'_, '_, R>,
     ) -> Result<(), R::Error> {
+        self.last_rect = CompactRect::from_rect(rect);
         let items = (self.data_fn)(state);
         let content = render_box(ctx.renderer, rect, self.style.as_style(), ctx.theme)?;
         let inherited = ctx.inherited.inherit(self.style.as_style());
@@ -181,7 +246,7 @@ impl<State, Item, Msg, S: StyleRef> Widget<State, Msg> for ListView<State, Item,
         let pushed = ctx.renderer.push_clip(content);
 
         if items.is_empty() {
-            let text = "No items";
+            let text = self.empty_text;
             let text_size = ctx.measure_text(text, inherited.font);
             let tx = content
                 .left()
@@ -197,36 +262,79 @@ impl<State, Item, Msg, S: StyleRef> Widget<State, Msg> for ListView<State, Item,
             )?;
         } else {
             let stride = self.stride().max(1);
+            let (local_focused, active_preview) = if self.confirm_to_scroll {
+                let list_focused = ctx.next_focus_slot(rect);
+                let active_idx = usize::from(self.active_index).min(items.len().saturating_sub(1));
+                self.active_index = active_idx.min(usize::from(u16::MAX)) as u16;
+                if list_focused && ctx.focus.is_editing() {
+                    let item_y = (active_idx as u32).saturating_mul(stride) as i32;
+                    self.scroll.ensure_visible(
+                        item_y,
+                        i32::from(self.item_height),
+                        content.size.height as i32,
+                    );
+                    (Some(active_idx), None)
+                } else if list_focused {
+                    (None, Some(active_idx))
+                } else {
+                    (None, None)
+                }
+            } else {
+                let base_slot = ctx.focus_cursor;
+                ctx.focus_cursor = ctx.focus_cursor.saturating_add(items.len());
+                // Smoothly scroll the focused row into view if focus falls inside this list
+                if ctx.focus.current() >= base_slot
+                    && ctx.focus.current() < base_slot.saturating_add(items.len())
+                {
+                    let local_idx = ctx.focus.current().saturating_sub(base_slot);
+                    let item_y = (local_idx as u32).saturating_mul(stride) as i32;
+                    self.scroll.ensure_visible(
+                        item_y,
+                        i32::from(self.item_height),
+                        content.size.height as i32,
+                    );
+                    (Some(local_idx), None)
+                } else {
+                    (None, None)
+                }
+            };
+
             let scroll_y = self.scroll.current_offset();
-            let base_slot = ctx.focus_cursor;
-
-            // Smoothly scroll the focused row into view if focus falls inside this list
-            if ctx.focus.current() >= base_slot
-                && ctx.focus.current() < base_slot.saturating_add(items.len())
-            {
-                let local_idx = ctx.focus.current().saturating_sub(base_slot);
-                let item_y = (local_idx as u32).saturating_mul(stride) as i32;
-                self.scroll
-                    .ensure_visible(item_y, i32::from(self.item_height), content.size.height as i32);
-            }
-
             let scrollbar_reserve = if self.scroll.max_scroll() > 0 { 6u32 } else { 0u32 };
             let row_w = content.size.width.saturating_sub(scrollbar_reserve);
 
-            for (idx, item) in items.iter().enumerate() {
+            // O(visible) culling against the active clip/band rectangle
+            let vis = content.intersect(ctx.renderer.current_clip());
+            let (start_idx, end_idx) = visible_row_range(items.len(), stride, scroll_y, content, vis);
+
+            for idx in start_idx..end_idx {
+                let Some(item) = items.get(idx) else {
+                    break;
+                };
                 let item_top_local = (idx as u32).saturating_mul(stride) as i32;
-                let row_y = content.top().saturating_add(item_top_local).saturating_sub(scroll_y);
+                let row_y = content
+                    .top()
+                    .saturating_add(item_top_local)
+                    .saturating_sub(scroll_y);
                 let row_rect = Rect::new(content.left(), row_y, row_w, u32::from(self.item_height));
 
-                let is_focused = ctx.next_focus_slot(row_rect);
-
-                // Render only rows intersecting the visible content area (virtual list culling)
-                if row_rect.intersect(content).is_empty() {
+                if row_rect.intersect(vis).is_empty() {
                     continue;
+                }
+
+                let is_focused = local_focused == Some(idx);
+                if is_focused {
+                    ctx.focus.report_focused_rect(row_rect);
                 }
 
                 let row_bg = if is_focused {
                     ctx.theme.color(ColorToken::Primary)
+                } else if active_preview == Some(idx) {
+                    crate::color::Color::blend(
+                        ctx.theme.color(ColorToken::Background),
+                        ctx.theme.color(ColorToken::Primary),
+                        40,
+                    )
                 } else {
                     ctx.theme.color(ColorToken::Background)
                 };
@@ -283,14 +391,62 @@ impl<State, Item, Msg, S: StyleRef> Widget<State, Msg> for ListView<State, Item,
             .update_bounds(total_h, content.size.height, self.overflow);
 
         let base_slot = ctx.focus_cursor;
-        ctx.focus_cursor = ctx.focus_cursor.saturating_add(len);
+        if self.confirm_to_scroll {
+            if len > 0 {
+                ctx.focus_cursor = ctx.focus_cursor.saturating_add(1);
+            }
+        } else {
+            ctx.focus_cursor = ctx.focus_cursor.saturating_add(len);
+        }
 
         if len == 0 {
             return EventResult::Ignored;
         }
 
+        if self.confirm_to_scroll {
+            let list_focused = ctx.focus.current() == base_slot;
+            let active_idx = usize::from(self.active_index).min(len.saturating_sub(1));
+            self.active_index = active_idx.min(usize::from(u16::MAX)) as u16;
+
+            match event {
+                UiEvent::Nav(NavEvent::Confirm) if list_focused => {
+                    if !ctx.focus.is_editing() {
+                        ctx.focus.enter_edit();
+                        ctx.changed = true;
+                        return EventResult::Consumed;
+                    }
+                    if let Some(f) = self.on_select_state {
+                        f(state, active_idx);
+                    }
+                    ctx.changed = true;
+                    return EventResult::consumed_or_emit(self.on_select.map(|f| f(active_idx)));
+                }
+                UiEvent::Nav(NavEvent::Back) if list_focused && ctx.focus.is_editing() => {
+                    ctx.focus.exit_edit();
+                    ctx.changed = true;
+                    return EventResult::Consumed;
+                }
+                UiEvent::Nav(NavEvent::Adjust(delta)) if list_focused && ctx.focus.is_editing() => {
+                    let next = (active_idx as i32)
+                        .saturating_add(i32::from(delta))
+                        .clamp(0, len.saturating_sub(1) as i32) as usize;
+                    self.active_index = next.min(usize::from(u16::MAX)) as u16;
+                    let stride = self.stride().max(1);
+                    let item_y = (next as u32).saturating_mul(stride) as i32;
+                    self.scroll.ensure_visible(
+                        item_y,
+                        i32::from(self.item_height),
+                        content.size.height as i32,
+                    );
+                    ctx.changed = true;
+                    return EventResult::Consumed;
+                }
+                _ => {}
+            }
+        }
+
         match event {
-            UiEvent::Nav(NavEvent::Confirm) => {
+            UiEvent::Nav(NavEvent::Confirm) if !self.confirm_to_scroll => {
                 if ctx.focus.current() >= base_slot
                     && ctx.focus.current() < base_slot.saturating_add(len)
                 {
@@ -338,7 +494,12 @@ impl<State, Item, Msg, S: StyleRef> Widget<State, Msg> for ListView<State, Item,
                         let stride = self.stride().max(1);
                         let idx = (local_y as u32 / stride) as usize;
                         if idx < len {
-                            ctx.focus.set_current(base_slot.saturating_add(idx));
+                            if self.confirm_to_scroll {
+                                self.active_index = idx.min(usize::from(u16::MAX)) as u16;
+                                ctx.focus.set_current(base_slot);
+                            } else {
+                                ctx.focus.set_current(base_slot.saturating_add(idx));
+                            }
                             ctx.changed = true;
                             if let Some(f) = self.on_select_state {
                                 f(state, idx);
@@ -356,6 +517,23 @@ impl<State, Item, Msg, S: StyleRef> Widget<State, Msg> for ListView<State, Item,
     fn tick(&mut self, dt_ms: u32) -> bool {
         self.scroll.tick(dt_ms)
     }
+
+    fn tick_dirty(&mut self, dt_ms: u32, dirty: &mut DirtyRegion<8>) -> bool {
+        if self.scroll.tick(dt_ms) {
+            if self.last_rect.is_empty() {
+                dirty.mark_full();
+            } else {
+                dirty.mark_rect(self.last_rect.to_rect());
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn next_tick_in_ms(&self) -> Option<u32> {
+        self.scroll.next_tick_in_ms()
+    }
 }
 
 /// Custom list row painter trait for drawing icons, multi-line text, progress bars, badges, etc.
@@ -370,7 +548,7 @@ pub trait ListItemPaint<Item> {
     ) -> Result<(), R::Error>;
 }
 
-/// Zero-copy virtual list widget supporting arbitrary custom row rendering.
+/// Zero-copy virtual list widget supporting arbitrary custom row rendering (`O(visible)` per frame).
 ///
 /// Unlike [`ListView`], [`CustomListView`] provides a local-coordinate [`CanvasPainter`] per visible row
 /// for rich layouts such as Wi-Fi signal + SSID + lock icon, or avatar + two-line bio + status dot.
@@ -379,10 +557,14 @@ pub struct CustomListView<State, Item, Msg, P, S: StyleRef = Style> {
     item_painter: P,
     on_select: Option<fn(usize) -> Msg>,
     on_select_state: Option<fn(&mut State, usize)>,
+    empty_text: &'static str,
     item_height: u16,
     item_gap: u16,
     scroll: ScrollState,
     overflow: Overflow,
+    confirm_to_scroll: bool,
+    active_index: u16,
+    last_rect: CompactRect,
     style: S,
     _marker: PhantomData<fn() -> Item>,
 }
@@ -396,10 +578,14 @@ impl<State, Item, Msg, P> CustomListView<State, Item, Msg, P, Style> {
             item_painter,
             on_select: None,
             on_select_state: None,
+            empty_text: "No items",
             item_height: 40,
             item_gap: 4,
             scroll: ScrollState::new(),
             overflow: Overflow::Auto(Axis::Vertical),
+            confirm_to_scroll: false,
+            active_index: 0,
+            last_rect: CompactRect::ZERO,
             style: Style::new()
                 .padding(Edges::all(4))
                 .bg_token(ColorToken::Surface)
@@ -422,13 +608,33 @@ impl<State, Item, Msg, P, S: StyleRef> CustomListView<State, Item, Msg, P, S> {
             item_painter: self.item_painter,
             on_select: self.on_select,
             on_select_state: self.on_select_state,
+            empty_text: self.empty_text,
             item_height: self.item_height,
             item_gap: self.item_gap,
             scroll: self.scroll,
             overflow: self.overflow,
+            confirm_to_scroll: self.confirm_to_scroll,
+            active_index: self.active_index,
+            last_rect: self.last_rect,
             style,
             _marker: PhantomData,
         }
+    }
+
+    /// When `true`, the entire list occupies a single focus slot so encoder navigation skips
+    /// past long lists in one step; press `Confirm` to enter edit mode and scroll/select rows,
+    /// and press `Back` (or long-press `Confirm`) to exit back to outer navigation.
+    #[must_use]
+    pub const fn confirm_to_scroll(mut self, enabled: bool) -> Self {
+        self.confirm_to_scroll = enabled;
+        self
+    }
+
+    /// Sets the placeholder text displayed when the list is empty (defaults to `"No items"`).
+    #[must_use]
+    pub const fn empty_text(mut self, text: &'static str) -> Self {
+        self.empty_text = text;
+        self
     }
 
     /// Sets the height of each row.
@@ -514,12 +720,20 @@ where
             .saturating_add(style.padding.vertical());
         Size::new(
             style.width.resolve(available.width).unwrap_or(available.width),
-            style.height.resolve(available.height).unwrap_or(content_h.min(available.height)),
+            style
+                .height
+                .resolve(available.height)
+                .unwrap_or(content_h.min(available.height)),
         )
     }
 
     fn focus_count(&self, state: &State) -> usize {
-        (self.data_fn)(state).len()
+        let len = (self.data_fn)(state).len();
+        if self.confirm_to_scroll {
+            usize::from(len > 0)
+        } else {
+            len
+        }
     }
 
     fn render<R: Renderer>(
@@ -528,6 +742,7 @@ where
         rect: Rect,
         ctx: &mut RenderCtx<'_, '_, R>,
     ) -> Result<(), R::Error> {
+        self.last_rect = CompactRect::from_rect(rect);
         let items = (self.data_fn)(state);
         let content = render_box(ctx.renderer, rect, self.style.as_style(), ctx.theme)?;
         let inherited = ctx.inherited.inherit(self.style.as_style());
@@ -539,7 +754,7 @@ where
         let pushed = ctx.renderer.push_clip(content);
 
         if items.is_empty() {
-            let text = "No items";
+            let text = self.empty_text;
             let text_size = ctx.measure_text(text, inherited.font);
             let tx = content
                 .left()
@@ -555,29 +770,65 @@ where
             )?;
         } else {
             let stride = self.stride().max(1);
+            let local_focused = if self.confirm_to_scroll {
+                let list_focused = ctx.next_focus_slot(rect);
+                let active_idx = usize::from(self.active_index).min(items.len().saturating_sub(1));
+                self.active_index = active_idx.min(usize::from(u16::MAX)) as u16;
+                if list_focused && ctx.focus.is_editing() {
+                    let item_y = (active_idx as u32).saturating_mul(stride) as i32;
+                    self.scroll.ensure_visible(
+                        item_y,
+                        i32::from(self.item_height),
+                        content.size.height as i32,
+                    );
+                    Some(active_idx)
+                } else {
+                    None
+                }
+            } else {
+                let base_slot = ctx.focus_cursor;
+                ctx.focus_cursor = ctx.focus_cursor.saturating_add(items.len());
+                if ctx.focus.current() >= base_slot
+                    && ctx.focus.current() < base_slot.saturating_add(items.len())
+                {
+                    let local_idx = ctx.focus.current().saturating_sub(base_slot);
+                    let item_y = (local_idx as u32).saturating_mul(stride) as i32;
+                    self.scroll.ensure_visible(
+                        item_y,
+                        i32::from(self.item_height),
+                        content.size.height as i32,
+                    );
+                    Some(local_idx)
+                } else {
+                    None
+                }
+            };
+
             let scroll_y = self.scroll.current_offset();
-            let base_slot = ctx.focus_cursor;
-
-            if ctx.focus.current() >= base_slot
-                && ctx.focus.current() < base_slot.saturating_add(items.len())
-            {
-                let local_idx = ctx.focus.current().saturating_sub(base_slot);
-                let item_y = (local_idx as u32).saturating_mul(stride) as i32;
-                self.scroll
-                    .ensure_visible(item_y, i32::from(self.item_height), content.size.height as i32);
-            }
-
             let scrollbar_reserve = if self.scroll.max_scroll() > 0 { 6u32 } else { 0u32 };
             let row_w = content.size.width.saturating_sub(scrollbar_reserve);
 
-            for (idx, item) in items.iter().enumerate() {
+            let vis = content.intersect(ctx.renderer.current_clip());
+            let (start_idx, end_idx) = visible_row_range(items.len(), stride, scroll_y, content, vis);
+
+            for idx in start_idx..end_idx {
+                let Some(item) = items.get(idx) else {
+                    break;
+                };
                 let item_top_local = (idx as u32).saturating_mul(stride) as i32;
-                let row_y = content.top().saturating_add(item_top_local).saturating_sub(scroll_y);
+                let row_y = content
+                    .top()
+                    .saturating_add(item_top_local)
+                    .saturating_sub(scroll_y);
                 let row_rect = Rect::new(content.left(), row_y, row_w, u32::from(self.item_height));
 
-                let is_focused = ctx.next_focus_slot(row_rect);
-                if row_rect.intersect(content).is_empty() {
+                if row_rect.intersect(vis).is_empty() {
                     continue;
+                }
+
+                let is_focused = local_focused == Some(idx);
+                if is_focused {
+                    ctx.focus.report_focused_rect(row_rect);
                 }
 
                 let row_pushed = ctx.renderer.push_clip(row_rect);
@@ -624,14 +875,62 @@ where
             .update_bounds(total_h, content.size.height, self.overflow);
 
         let base_slot = ctx.focus_cursor;
-        ctx.focus_cursor = ctx.focus_cursor.saturating_add(len);
+        if self.confirm_to_scroll {
+            if len > 0 {
+                ctx.focus_cursor = ctx.focus_cursor.saturating_add(1);
+            }
+        } else {
+            ctx.focus_cursor = ctx.focus_cursor.saturating_add(len);
+        }
 
         if len == 0 {
             return EventResult::Ignored;
         }
 
+        if self.confirm_to_scroll {
+            let list_focused = ctx.focus.current() == base_slot;
+            let active_idx = usize::from(self.active_index).min(len.saturating_sub(1));
+            self.active_index = active_idx.min(usize::from(u16::MAX)) as u16;
+
+            match event {
+                UiEvent::Nav(NavEvent::Confirm) if list_focused => {
+                    if !ctx.focus.is_editing() {
+                        ctx.focus.enter_edit();
+                        ctx.changed = true;
+                        return EventResult::Consumed;
+                    }
+                    if let Some(f) = self.on_select_state {
+                        f(state, active_idx);
+                    }
+                    ctx.changed = true;
+                    return EventResult::consumed_or_emit(self.on_select.map(|f| f(active_idx)));
+                }
+                UiEvent::Nav(NavEvent::Back) if list_focused && ctx.focus.is_editing() => {
+                    ctx.focus.exit_edit();
+                    ctx.changed = true;
+                    return EventResult::Consumed;
+                }
+                UiEvent::Nav(NavEvent::Adjust(delta)) if list_focused && ctx.focus.is_editing() => {
+                    let next = (active_idx as i32)
+                        .saturating_add(i32::from(delta))
+                        .clamp(0, len.saturating_sub(1) as i32) as usize;
+                    self.active_index = next.min(usize::from(u16::MAX)) as u16;
+                    let stride = self.stride().max(1);
+                    let item_y = (next as u32).saturating_mul(stride) as i32;
+                    self.scroll.ensure_visible(
+                        item_y,
+                        i32::from(self.item_height),
+                        content.size.height as i32,
+                    );
+                    ctx.changed = true;
+                    return EventResult::Consumed;
+                }
+                _ => {}
+            }
+        }
+
         match event {
-            UiEvent::Nav(NavEvent::Confirm) => {
+            UiEvent::Nav(NavEvent::Confirm) if !self.confirm_to_scroll => {
                 if ctx.focus.current() >= base_slot
                     && ctx.focus.current() < base_slot.saturating_add(len)
                 {
@@ -679,7 +978,12 @@ where
                         let stride = self.stride().max(1);
                         let idx = (local_y as u32 / stride) as usize;
                         if idx < len {
-                            ctx.focus.set_current(base_slot.saturating_add(idx));
+                            if self.confirm_to_scroll {
+                                self.active_index = idx.min(usize::from(u16::MAX)) as u16;
+                                ctx.focus.set_current(base_slot);
+                            } else {
+                                ctx.focus.set_current(base_slot.saturating_add(idx));
+                            }
                             ctx.changed = true;
                             if let Some(f) = self.on_select_state {
                                 f(state, idx);
@@ -696,5 +1000,22 @@ where
 
     fn tick(&mut self, dt_ms: u32) -> bool {
         self.scroll.tick(dt_ms)
+    }
+
+    fn tick_dirty(&mut self, dt_ms: u32, dirty: &mut DirtyRegion<8>) -> bool {
+        if self.scroll.tick(dt_ms) {
+            if self.last_rect.is_empty() {
+                dirty.mark_full();
+            } else {
+                dirty.mark_rect(self.last_rect.to_rect());
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn next_tick_in_ms(&self) -> Option<u32> {
+        self.scroll.next_tick_in_ms()
     }
 }

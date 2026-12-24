@@ -1,7 +1,7 @@
 //! `Select` floating dropdown widget (overlays above all UI without shifting layout; supports touch selection and encoder edit mode).
 
 use crate::color::Color;
-use crate::geometry::{Edges, Point, Rect, Size};
+use crate::geometry::{CompactRect, Edges, Point, Rect, Size};
 use crate::input::{EventResult, NavEvent, PointerEvent, UiEvent};
 use crate::layout::{EventCtx, LayoutCtx, RenderCtx};
 use crate::render::{Renderer, render_box};
@@ -9,15 +9,16 @@ use crate::style::{Style, StyleRef, Styled};
 use crate::theme::{ColorToken, ColorValue};
 use crate::widget::traits::Widget;
 
-/// Floating dropdown select widget (supports `.static_style(&'static Style)`).
+/// Floating dropdown select widget (supports `.static_style(&'static Style)` and customizable `.placeholder()`).
 pub struct Select<'a, State, Msg, S: StyleRef = Style> {
     options: &'a [&'a str],
+    placeholder: &'a str,
     selected_fn: fn(&State) -> usize,
     on_change: Option<fn(usize) -> Msg>,
     on_change_state: Option<fn(&mut State, usize)>,
     expanded: bool,
     hover_idx: usize,
-    last_header_rect: Rect,
+    last_header_rect: CompactRect,
     header_height: u16,
     row_height: u16,
     style: S,
@@ -29,12 +30,13 @@ impl<'a, State, Msg> Select<'a, State, Msg, Style> {
     pub const fn new(options: &'a [&'a str], selected_fn: fn(&State) -> usize) -> Self {
         Self {
             options,
+            placeholder: "Select...",
             selected_fn,
             on_change: None,
             on_change_state: None,
             expanded: false,
             hover_idx: 0,
-            last_header_rect: Rect::ZERO,
+            last_header_rect: CompactRect::ZERO,
             header_height: 30,
             row_height: 28,
             style: Style::new()
@@ -52,6 +54,7 @@ impl<'a, State, Msg, S: StyleRef> Select<'a, State, Msg, S> {
     pub fn static_style(self, style: &'static Style) -> Select<'a, State, Msg, &'static Style> {
         Select {
             options: self.options,
+            placeholder: self.placeholder,
             selected_fn: self.selected_fn,
             on_change: self.on_change,
             on_change_state: self.on_change_state,
@@ -62,6 +65,13 @@ impl<'a, State, Msg, S: StyleRef> Select<'a, State, Msg, S> {
             row_height: self.row_height,
             style,
         }
+    }
+
+    /// Sets fallback placeholder text displayed when no valid option is selected (default `"Select..."`).
+    #[must_use]
+    pub const fn placeholder(mut self, text: &'a str) -> Self {
+        self.placeholder = text;
+        self
     }
 
     /// Bind a strongly-typed message to emit when the selected item changes.
@@ -86,26 +96,21 @@ impl<'a, State, Msg, S: StyleRef> Select<'a, State, Msg, S> {
 
     /// Compute the floating menu rectangle from the last rendered header coordinates and viewport size (flips upward if near the bottom).
     fn popup_rect(&self, viewport: Size) -> Rect {
+        let hdr = self.last_header_rect.to_rect();
         let count = self.options.len() as u32;
         let list_h = count
             .saturating_mul(u32::from(self.row_height))
             .saturating_add(6);
-        let below_y = self.last_header_rect.bottom().saturating_add(4);
+        let below_y = hdr.bottom().saturating_add(4);
         let y = if below_y.saturating_add(list_h as i32) <= viewport.height as i32 {
             below_y
         } else {
-            self.last_header_rect
-                .top()
+            hdr.top()
                 .saturating_sub(4)
                 .saturating_sub(list_h as i32)
                 .max(4)
         };
-        Rect::new(
-            self.last_header_rect.left(),
-            y,
-            self.last_header_rect.size.width,
-            list_h,
-        )
+        Rect::new(hdr.left(), y, hdr.size.width, list_h)
     }
 }
 
@@ -154,7 +159,7 @@ impl<State, Msg, S: StyleRef> Widget<State, Msg> for Select<'_, State, Msg, S> {
         let inherited = ctx.inherited.inherit(self.style.as_style());
         let header_h = u32::from(self.header_height);
         let header_rect = Rect::new(rect.left(), rect.top(), rect.size.width, header_h);
-        self.last_header_rect = header_rect;
+        self.last_header_rect = CompactRect::from_rect(header_rect);
 
         if !inherited.disabled {
             let _ = ctx.next_focus_slot(header_rect);
@@ -162,7 +167,7 @@ impl<State, Msg, S: StyleRef> Widget<State, Msg> for Select<'_, State, Msg, S> {
 
         let content = render_box(ctx.renderer, header_rect, self.style.as_style(), ctx.theme)?;
         let selected_idx = (self.selected_fn)(state);
-        let label = self.options.get(selected_idx).copied().unwrap_or("请选择");
+        let label = self.options.get(selected_idx).copied().unwrap_or(self.placeholder);
 
         let ts = ctx.measure_text(label, inherited.font);
         let ty = content
