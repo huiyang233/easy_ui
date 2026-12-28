@@ -31,7 +31,7 @@ use winit::window::{Window, WindowId};
 
 const LCD_W: u32 = 480;
 const LCD_H: u32 = 272;
-const SCALE: u32 = 2;
+const SCALE: u32 = 1;
 const CONFIG_FILE: &str = ".deskhub_desktop_flash.bin";
 
 fn load_desktop_config() -> DeskHubConfig {

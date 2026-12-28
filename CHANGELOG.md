@@ -2,6 +2,24 @@
 
 All notable changes to **Easy UI** are documented in this file.
 
+## [0.4.0] - 2026-12-28
+
+### Hardware 2D GPU Backends
+- **`easy_ui_ra_dave2d`**: Added Renesas RA TES D/AVE 2D hardware 2D GPU backend crate (`Dave2dOps` + `Dave2dFramebuffer`) with optional `ra6m3` HAL adapter (`Ra6m3Dave2d`), accelerating rounded rectangles, circles, lines, trapezoids, ring arcs, and `blend_a8_mask` anti-aliased glyph blending (with automatic CPU fallback), re-exported in `easy_ui` via `ra-dave2d` and `ra-dave2d-ra6m3` features.
+- **`easy_ui_wgpu`**: Added `WgpuVectorRenderer` and `WgpuVectorPresenter` for cross-platform hardware instanced WGSL analytic-SDF vector rendering (Metal / Vulkan / DX12 / WebGPU).
+
+### Compile-Time Internationalization (`easy_ui_i18n`) & Font Tooling
+- **`easy_ui_i18n`**: Added compile-time TOML internationalization proc-macro crate generating zero-RAM `#![no_std]` `Locale`, `TextKey`, and `t!` for arbitrary languages, with mutually exclusive `i18n` (explicit `t!(lang, key)`) and `i18n-global` (atomic `set_locale` + `t!(key)`) features in `easy_ui`.
+- **`easy_ui_fontgen`**: Added `--toml <locales.toml>` and `--locale <code|all>` subset extraction for exact character baking directly from translation catalogs.
+
+### Touch UX & Core Rendering Upgrades
+- Fixed `ClippedRenderer::draw_rounded_rect` clipped-edge SDF rendering.
+- Fixed `ListView` / `CustomListView` touchscreen scroll snap-back and added row press feedback.
+- Added `VirtualKeyboard` press spring-back, `Carousel` card press feedback & centered overflow layout, `Theme::pressed_overlay`, and hardware-accelerable `Chart` / `RingGauge` primitives.
+
+### New Flagship Example
+- **`examples/ra6m3_deskhub`**: Added Renesas RA6M3 HMI-Board Mini-OS + 1:1 WGPU desktop simulator showcasing Dave2D / WGPU rendering, Embassy Async, `easy_ui_i18n` (Zh/En/Ja switching with `Radio` picker), 14px `EUF2` CJK fonts, `Router` horizontal slide transitions, and compile-time SVG `image!` icons.
+
 ## [0.3.0] - 2026-12-24
 
 ### Embedded Flash, RAM & Performance Optimizations
