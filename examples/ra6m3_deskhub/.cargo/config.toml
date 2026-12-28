@@ -1,0 +1,8 @@
+[build]
+target = "thumbv7em-none-eabihf"
+
+[target.thumbv7em-none-eabihf]
+runner = "probe-rs run --chip R7FA6M3AH --speed 2000"
+rustflags = [
+  "-C", "link-arg=-Tlink.x",
+]

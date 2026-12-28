@@ -1,0 +1,61 @@
+[package]
+name = "ra6m3-deskhub"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Smart Desktop Info Hub & Mini-OS on Renesas RA6M3 HMI-Board + Mac Desktop Simulator"
+
+[[bin]]
+name = "ra6m3-deskhub"
+path = "src/main.rs"
+
+[[bin]]
+name = "deskhub_desktop"
+path = "src/bin/desktop.rs"
+
+[dependencies]
+easy_ui_core = { path = "../../crates/easy_ui_core", features = ["perf-overlay"] }
+
+[target.'cfg(target_arch = "arm")'.dependencies]
+cortex-m = { version = "0.7.7", features = ["critical-section-single-core"] }
+cortex-m-rt = "0.7.5"
+critical-section = "1.2.0"
+embassy-executor = { version = "0.7", features = ["arch-cortex-m", "executor-thread", "task-arena-size-32768"] }
+embassy-time = { version = "0.4", features = ["tick-hz-1_000_000"] }
+embedded-hal = "1.0.0"
+rtt-target = "0.6.2"
+panic-rtt-target = "0.2.0"
+
+# Renesas RA6M3 HAL + HMI-Board BSP
+ra6m3-hal = { git = "https://github.com/huiyang233/renesa-hal.git" }
+hmi-board-bsp = { git = "https://github.com/huiyang233/renesa-hal.git" }
+
+# Unified Easy UI facade with built-in zero-boilerplate RA6M3 Dave2D GPU backend
+easy_ui = { path = "../../crates/easy_ui", features = ["perf-overlay", "ra-dave2d-ra6m3"] }
+
+# Pure Rust TCP/IP stack (DHCP + NTP/UDP + HTTP/TCP + ICMP Ping)
+smoltcp = { version = "0.12.0", default-features = false, features = [
+    "medium-ethernet",
+    "proto-ipv4",
+    "proto-dhcpv4",
+    "socket-icmp",
+    "socket-udp",
+    "socket-tcp",
+    "socket-dhcpv4",
+] }
+
+[target.'cfg(not(target_arch = "arm"))'.dependencies]
+easy_ui = { path = "../../crates/easy_ui", features = ["perf-overlay", "wgpu"] }
+pollster = "0.4"
+wgpu = "24"
+winit = "0.30"
+
+[profile.dev]
+opt-level = 1
+debug = true
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+debug = true

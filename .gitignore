@@ -1,3 +1,4 @@
 target/
 Cargo.lock
 .DS_Store
+.deskhub_desktop_flash.bin
