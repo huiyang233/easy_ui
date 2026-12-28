@@ -16,7 +16,7 @@ ra6m3 = ["dep:ra6m3-hal"]
 
 [dependencies]
 easy_ui_core.workspace = true
-ra6m3-hal = { git = "https://github.com/huiyang233/renesa-hal.git", optional = true }
+ra6m3-hal = { version = "0.1.0", optional = true }
 
 [lints]
 workspace = true

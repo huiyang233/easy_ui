@@ -29,8 +29,8 @@ rtt-target = "0.6.2"
 panic-rtt-target = "0.2.0"
 
 # Renesas RA6M3 HAL + HMI-Board BSP
-ra6m3-hal = { git = "https://github.com/huiyang233/renesa-hal.git" }
-hmi-board-bsp = { git = "https://github.com/huiyang233/renesa-hal.git" }
+ra6m3-hal = "0.1.0"
+hmi-board-bsp = "0.1.0"
 
 # Unified Easy UI facade with built-in zero-boilerplate RA6M3 Dave2D GPU backend
 easy_ui = { path = "../../crates/easy_ui", features = ["perf-overlay", "ra-dave2d-ra6m3"] }

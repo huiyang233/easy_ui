@@ -18,9 +18,11 @@ publish_crate() {
 
 publish_crate easy_ui_core
 publish_crate easy_ui_image_macros
+publish_crate easy_ui_i18n
 publish_crate easy_ui_soft
 publish_crate easy_ui_eg
 publish_crate easy_ui_stm32_dma2d
+publish_crate easy_ui_ra_dave2d
 publish_crate easy_ui_wgpu
 publish_crate easy_ui_ttf
 publish_crate easy_ui_image
