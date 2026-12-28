@@ -8,6 +8,7 @@
 #![no_std]
 #![no_main]
 
+mod i18n;
 mod net;
 mod state;
 mod storage;
@@ -111,7 +112,7 @@ async fn main(spawner: Spawner) {
     let mut app = App::with_fonts(
         build_root(),
         if init_dark { Theme::dark() } else { Theme::light() },
-        BuiltinFont,
+        ui::font::DeskHubFont::load(),
     );
     app.set_focus_ring(FocusRingStyle::None);
     app.set_perf_overlay(PerfOverlayConfig::only_fps().corner(OverlayCorner::BottomRight));
@@ -289,6 +290,7 @@ fn handle_ui_msg(msg: Msg) {
                 1 => state::Page::SettingsWifi,
                 2 => state::Page::SettingsBrightness,
                 3 => state::Page::SettingsTheme,
+                4 => state::Page::SettingsLanguage,
                 _ => state::Page::SettingsNtp,
             };
         }
@@ -396,6 +398,12 @@ fn handle_ui_msg(msg: Msg) {
                 NotifyKind::Success,
                 if dark { "Theme: Dark (Saved)" } else { "Theme: Light (Saved)" },
             );
+        }
+        Msg::SetLocale(idx) => {
+            let loc = i18n::Locale::from_u8(idx as u8);
+            s.cfg.locale = loc as u8;
+            s.config_dirty = true;
+            s.push_toast(NotifyKind::Success, i18n::t!(loc, lang_saved_toast));
         }
         Msg::TriggerNtpSync => {
             s.ntp_sync_requested = true;

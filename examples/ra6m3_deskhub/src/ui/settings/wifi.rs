@@ -1,8 +1,9 @@
 //! WiFi settings sub-page: Enable switch + full-width scrollable `CustomListView` of scanned APs
 //! (tap any WiFi row directly to open the password connect modal — no extra buttons!).
 
+use crate::i18n::{TextKey, t};
 use crate::state::{DeskHubState, WifiApInfo};
-use crate::ui::{Msg, ShowIfExt};
+use crate::ui::{LocaleButton, Msg, ShowIfExt};
 use core::fmt::Write as _;
 use easy_ui_core::prelude::*;
 
@@ -19,19 +20,14 @@ impl ListItemPaint<WifiApInfo> for WifiApRowPaint {
         &self,
         ap: &WifiApInfo,
         _index: usize,
-        focused: bool,
+        _focused: bool,
         p: &mut CanvasPainter<'_, R>,
     ) -> Result<(), R::Error> {
         let size = p.size();
         let bg = p.theme().color(ColorToken::Surface);
         let fg = p.theme().color(ColorToken::Text);
         let muted = p.theme().color(ColorToken::TextMuted);
-        let accent = p.theme().color(ColorToken::Primary);
-        let border = if focused {
-            accent
-        } else {
-            p.theme().color(ColorToken::Border)
-        };
+        let border = p.theme().color(ColorToken::Border);
 
         p.draw_rounded_rect(
             Rect::new(0, 0, size.width, size.height),
@@ -39,16 +35,8 @@ impl ListItemPaint<WifiApInfo> for WifiApRowPaint {
             Some(bg),
             Some((1, border)),
         )?;
-        if focused {
-            p.draw_rounded_rect(
-                Rect::new(3, 6, 3, size.height.saturating_sub(12)),
-                1,
-                Some(accent),
-                None,
-            )?;
-        }
 
-        let ty = ((size.height as i32) - 8) / 2;
+        let ty = ((size.height as i32) - 14) / 2;
         // SSID on the left
         p.draw_text(Point::new(12, ty), ap.ssid_str(), FontId(0), fg)?;
 
@@ -82,11 +70,16 @@ pub fn build_wifi_page() -> impl Widget<DeskHubState, Msg> {
             .main_align(MainAlign::SpaceBetween)
             .cross_align(CrossAlign::Center)
             .children((
-                Switch::new(|s: &DeskHubState| s.is_wifi_enabled())
-                    .label("Enable WiFi")
-                    .on_toggle(Msg::SetWifiEnabled),
-                Button::new("Refresh")
-                    .on_click(Msg::RefreshWifi)
+                Row::new()
+                    .gap(8.px())
+                    .cross_align(CrossAlign::Center)
+                    .children((
+                        Switch::new(|s: &DeskHubState| s.is_wifi_enabled())
+                            .on_toggle(Msg::SetWifiEnabled),
+                        DynamicLabel::new(|s: &DeskHubState| t!(s.locale(), wifi_enable))
+                            .text_token(ColorToken::Text),
+                    )),
+                LocaleButton::new(TextKey::WifiRefresh, Msg::RefreshWifi)
                     .width(84.px())
                     .height(28.px()),
             )),
@@ -100,20 +93,20 @@ pub fn build_wifi_page() -> impl Widget<DeskHubState, Msg> {
             .cross_align(CrossAlign::Center)
             .main_align(MainAlign::Center)
             .children((
-                FormatLabel::<DeskHubState, 40>::new(|s, buf| {
+                DynamicLabel::new(|s: &DeskHubState| {
+                    let loc = s.locale();
                     if !s.is_wifi_enabled() {
-                        let _ = write!(buf, "WiFi is OFF — enable or tap Refresh");
+                        t!(loc, wifi_off_hint)
                     } else if s.wifi_scanning {
-                        let _ = write!(buf, "Scanning nearby WiFi networks...");
+                        t!(loc, wifi_scanning)
                     } else if !s.wifi_hw_ready {
-                        let _ = write!(buf, "RW007 module not detected");
+                        t!(loc, wifi_no_hw)
                     } else {
-                        let _ = write!(buf, "No networks found — tap Refresh");
+                        t!(loc, wifi_empty)
                     }
                 })
                 .text_token(ColorToken::TextMuted),
-                Button::new("Refresh")
-                    .on_click(Msg::RefreshWifi)
+                LocaleButton::new(TextKey::WifiRefresh, Msg::RefreshWifi)
                     .width(120.px())
                     .height(30.px()),
             )),
@@ -144,15 +137,20 @@ pub fn build_wifi_page() -> impl Widget<DeskHubState, Msg> {
             .gap(10.px())
             .cross_align(CrossAlign::Stretch)
             .children((
-                FormatLabel::<DeskHubState, 36>::new(|s, buf| {
-                    let _ = write!(buf, "Connect to: {}", s.pending_wifi_ssid_str());
+                FormatLabel::<DeskHubState, 48>::new(|s, buf| {
+                    let _ = write!(
+                        buf,
+                        "{}: {}",
+                        t!(s.locale(), wifi_connect_to),
+                        s.pending_wifi_ssid_str()
+                    );
                 })
                 .text_token(ColorToken::Primary),
                 TextInput::new(
                     |s: &DeskHubState| &s.wifi_pass_buf,
                     |s: &mut DeskHubState| &mut s.wifi_pass_buf,
                 )
-                .placeholder("Enter WiFi password...")
+                .placeholder("Password...")
                 .keyboard_height(136.px())
                 .on_submit(Msg::ConfirmWifiJoin)
                 .height(30.px()),
@@ -160,12 +158,10 @@ pub fn build_wifi_page() -> impl Widget<DeskHubState, Msg> {
                     .main_align(MainAlign::End)
                     .gap(10.px())
                     .children((
-                        Button::new("Cancel")
-                            .on_click(Msg::CancelWifiModal)
+                        LocaleButton::new(TextKey::WifiCancel, Msg::CancelWifiModal)
                             .width(84.px())
                             .height(28.px()),
-                        Button::new("Connect")
-                            .on_click(Msg::ConfirmWifiJoin)
+                        LocaleButton::new(TextKey::WifiConnect, Msg::ConfirmWifiJoin)
                             .width(96.px())
                             .height(28.px()),
                     )),

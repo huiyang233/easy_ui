@@ -2,7 +2,7 @@
 
 use easy_ui_core::color::{Color, Rgb565};
 use easy_ui_core::geometry::{Point, Rect, Size};
-use easy_ui_core::render::{BuiltinFontMeasurer, Renderer, glyph_8x8};
+use easy_ui_core::render::{BuiltinFontMeasurer, GrayscaleGlyph, Renderer, glyph_8x8};
 use easy_ui_core::style::FontId;
 
 /// Renesas RA Dave2D hardware 2D GPU primitive abstraction (implemented by HAL layers to keep UI `0 unsafe`).
@@ -95,6 +95,25 @@ pub trait Dave2dOps {
         _inner_r: u16,
         _start_permille: u16,
         _sweep_permille: u16,
+        _rgb565: u16,
+        _alpha: u8,
+    ) -> Result<bool, Self::Error> {
+        Ok(false)
+    }
+
+    /// Optional hardware 8-bit alpha-mask (A8) glyph/bitmap tint & blend onto an RGB565 framebuffer
+    /// (`Ok(true)` if accelerated, `Ok(false)` to fall back cleanly to software blending).
+    #[allow(clippy::too_many_arguments)]
+    fn blend_a8_mask(
+        &mut self,
+        _fb: &mut [u16],
+        _fb_stride: u32,
+        _dst_x: u32,
+        _dst_y: u32,
+        _mask: &[u8],
+        _mask_stride: u32,
+        _w: u32,
+        _h: u32,
         _rgb565: u16,
         _alpha: u8,
     ) -> Result<bool, Self::Error> {
@@ -203,6 +222,34 @@ impl<T: Dave2dOps> Dave2dOps for &mut T {
             inner_r,
             start_permille,
             sweep_permille,
+            rgb565,
+            alpha,
+        )
+    }
+
+    #[inline]
+    fn blend_a8_mask(
+        &mut self,
+        fb: &mut [u16],
+        fb_stride: u32,
+        dst_x: u32,
+        dst_y: u32,
+        mask: &[u8],
+        mask_stride: u32,
+        w: u32,
+        h: u32,
+        rgb565: u16,
+        alpha: u8,
+    ) -> Result<bool, Self::Error> {
+        (**self).blend_a8_mask(
+            fb,
+            fb_stride,
+            dst_x,
+            dst_y,
+            mask,
+            mask_stride,
+            w,
+            h,
             rgb565,
             alpha,
         )
@@ -755,6 +802,92 @@ impl<Ops: Dave2dOps> Renderer for Dave2dFramebuffer<'_, Ops> {
             color.a,
         )? {
             return Ok(());
+        }
+        Ok(())
+    }
+
+    fn draw_grayscale_glyph_clipped(
+        &mut self,
+        origin: Point,
+        glyph: GrayscaleGlyph<'_>,
+        color: Color,
+        clip: Rect,
+    ) -> Result<(), Self::Error> {
+        let bounds = Rect::from_origin_size(Point::ZERO, self.size);
+        let glyph_rect = Rect::new(
+            origin.x,
+            origin.y,
+            u32::from(glyph.width),
+            u32::from(glyph.height),
+        );
+        let visible = glyph_rect.intersect(clip).intersect(bounds);
+        if visible.is_empty() || color.a == 0 {
+            return Ok(());
+        }
+
+        let cw = visible.size.width;
+        let ch = visible.size.height;
+        let area = (cw as usize).saturating_mul(ch as usize);
+        let src_x0 = visible.origin.x.saturating_sub(origin.x).max(0) as u16;
+        let src_y0 = visible.origin.y.saturating_sub(origin.y).max(0) as u16;
+        let fg = color.to_rgb565();
+
+        // Hardware A8 mask fast path (zero heap, 1 KB stack buffer covers up to 32x32 glyphs)
+        if area <= 1024 {
+            let mut a8_buf = [0u8; 1024];
+            for dy in 0..ch {
+                let sy = src_y0.saturating_add(dy as u16);
+                let row_off = (dy as usize).saturating_mul(cw as usize);
+                for dx in 0..cw {
+                    let sx = src_x0.saturating_add(dx as u16);
+                    if let Some(slot) = a8_buf.get_mut(row_off.saturating_add(dx as usize)) {
+                        *slot = glyph.alpha_at(sx, sy);
+                    }
+                }
+            }
+            if let Some(mask) = a8_buf.get(..area)
+                && self.ops.blend_a8_mask(
+                    self.buffer,
+                    self.size.width,
+                    visible.origin.x as u32,
+                    visible.origin.y as u32,
+                    mask,
+                    cw,
+                    cw,
+                    ch,
+                    fg.0,
+                    color.a,
+                )?
+            {
+                return Ok(());
+            }
+        }
+
+        // Software fallback when `blend_a8_mask` is not implemented or glyph exceeds 1024 px
+        let stride = self.size.width as usize;
+        for dy in 0..ch {
+            let sy = src_y0.saturating_add(dy as u16);
+            let py = (visible.origin.y as usize).saturating_add(dy as usize);
+            let row_base = py.saturating_mul(stride);
+            for dx in 0..cw {
+                let sx = src_x0.saturating_add(dx as u16);
+                let cov = glyph.alpha_at(sx, sy);
+                if cov == 0 {
+                    continue;
+                }
+                let eff_alpha = ((u16::from(cov).saturating_mul(u16::from(color.a)) + 127) / 255) as u8;
+                if eff_alpha == 0 {
+                    continue;
+                }
+                let px = (visible.origin.x as usize).saturating_add(dx as usize);
+                if let Some(slot) = self.buffer.get_mut(row_base.saturating_add(px)) {
+                    *slot = if eff_alpha == 255 {
+                        fg.0
+                    } else {
+                        Rgb565::blend(Rgb565(*slot), fg, eff_alpha).0
+                    };
+                }
+            }
         }
         Ok(())
     }

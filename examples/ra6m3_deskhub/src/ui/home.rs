@@ -3,6 +3,7 @@
 //! Renders a sleek large 7-segment digital clock (`HH:MM:SS`) + date using
 //! GPU-accelerated rounded rectangles; tapping anywhere opens the Launcher.
 
+use crate::i18n::t;
 use crate::net::protocol::{unix_to_datetime, UTC_PLUS_8_SECS};
 use crate::state::{DeskHubState, Page};
 use crate::ui::Msg;
@@ -133,27 +134,34 @@ impl CanvasPaint<DeskHubState> for BigClockPaint {
         Self::draw_digit(p, sx + sw + 6, sy, sw, sh, st, dt.second % 10, accent, off_col)?;
 
         // Date & hint bar
-        let mut date_buf = easy_ui_core::prelude::TextBuf::<32>::new();
+        let loc = s.locale();
+        let mut date_buf = easy_ui_core::prelude::TextBuf::<48>::new();
         let _ = write!(
             date_buf,
             "{:04}-{:02}-{:02}   {}",
             dt.year,
             dt.month,
             dt.day,
-            if s.ntp_synced { "NTP Synced" } else { "Local Clock" }
+            if s.ntp_synced {
+                t!(loc, home_ntp_synced)
+            } else {
+                t!(loc, home_local_clock)
+            }
         );
-        let date_x = ((size.width as i32) - (date_buf.len() as i32 * 8)) / 2;
+        let date_w = p.measure_text(date_buf.as_str(), FontId(0)).width as i32;
+        let date_x = ((size.width as i32) - date_w) / 2;
         p.draw_text(
-            Point::new(date_x.max(8), y + dh + 28),
+            Point::new(date_x.max(8), y + dh + 24),
             date_buf.as_str(),
             FontId(0),
             p.theme().color(ColorToken::TextMuted),
         )?;
 
-        let hint = "Tap anywhere to open menu";
-        let hint_x = ((size.width as i32) - (hint.len() as i32 * 8)) / 2;
+        let hint = t!(loc, home_tap_hint);
+        let hint_w = p.measure_text(hint, FontId(0)).width as i32;
+        let hint_x = ((size.width as i32) - hint_w) / 2;
         p.draw_text(
-            Point::new(hint_x.max(8), size.height as i32 - 28),
+            Point::new(hint_x.max(8), size.height as i32 - 30),
             hint,
             FontId(0),
             p.theme().color(ColorToken::Primary),

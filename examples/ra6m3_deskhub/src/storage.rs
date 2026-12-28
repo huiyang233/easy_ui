@@ -49,6 +49,7 @@ pub struct DeskHubConfig {
     pub static_gw: [u8; 4],
     pub backlight_pct: u8,
     pub dark_mode: bool,
+    pub locale: u8,
     pub wifi_ssid: [u8; 32],
     pub wifi_ssid_len: u8,
     pub wifi_pass: [u8; 64],
@@ -70,6 +71,7 @@ impl DeskHubConfig {
             static_gw: [192, 168, 6, 1],
             backlight_pct: 90,
             dark_mode: true,
+            locale: 0,
             wifi_ssid: [0u8; 32],
             wifi_ssid_len: 0,
             wifi_pass: [0u8; 64],
@@ -117,6 +119,7 @@ impl DeskHubConfig {
         buf[19] = self.wifi_pass_len.min(64);
         buf[20..52].copy_from_slice(&self.wifi_ssid);
         buf[52..116].copy_from_slice(&self.wifi_pass);
+        buf[116] = self.locale;
         let crc = crc32(&buf[..124]);
         buf[124..128].copy_from_slice(&crc.to_le_bytes());
         buf
@@ -143,6 +146,7 @@ impl DeskHubConfig {
         cfg.wifi_pass_len = buf[19].min(64);
         cfg.wifi_ssid.copy_from_slice(&buf[20..52]);
         cfg.wifi_pass.copy_from_slice(&buf[52..116]);
+        cfg.locale = buf[116];
         Some(cfg)
     }
 }

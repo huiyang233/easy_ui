@@ -1,6 +1,7 @@
 //! Shared thread-safe DeskHub OS state synchronized between the Embassy network task
 //! and the 60 FPS Dave2D Easy UI task.
 
+use crate::i18n::{Locale, t};
 use crate::storage::{DeskHubConfig, IpMode, NetMode};
 #[cfg(target_arch = "arm")]
 use core::cell::RefCell;
@@ -26,6 +27,8 @@ pub enum Page {
     SettingsBrightness,
     /// Light / Dark theme selector.
     SettingsTheme,
+    /// System display language selector (`Locale::ALL`).
+    SettingsLanguage,
     /// NTP status + single Sync button.
     SettingsNtp,
     /// About board & hardware info page.
@@ -33,6 +36,21 @@ pub enum Page {
 }
 
 impl Page {
+    /// Returns the navigation stack depth for `Router` push/pop slide direction.
+    pub const fn depth(self) -> usize {
+        match self {
+            Self::Home => 1,
+            Self::Launcher => 2,
+            Self::SettingsList | Self::About => 3,
+            Self::SettingsEthernet
+            | Self::SettingsWifi
+            | Self::SettingsBrightness
+            | Self::SettingsTheme
+            | Self::SettingsLanguage
+            | Self::SettingsNtp => 4,
+        }
+    }
+
     /// Returns the parent page for the status bar `← Back` button.
     pub const fn parent(self) -> Option<Self> {
         match self {
@@ -43,21 +61,23 @@ impl Page {
             | Self::SettingsWifi
             | Self::SettingsBrightness
             | Self::SettingsTheme
+            | Self::SettingsLanguage
             | Self::SettingsNtp => Some(Self::SettingsList),
         }
     }
 
-    pub const fn title(self) -> &'static str {
+    pub const fn title(self, locale: Locale) -> &'static str {
         match self {
-            Self::Home => "DeskHub",
-            Self::Launcher => "Apps",
-            Self::SettingsList => "Settings",
-            Self::SettingsEthernet => "Ethernet",
-            Self::SettingsWifi => "WiFi",
-            Self::SettingsBrightness => "Brightness",
-            Self::SettingsTheme => "Theme",
-            Self::SettingsNtp => "NTP Sync",
-            Self::About => "About",
+            Self::Home => t!(locale, page_home),
+            Self::Launcher => t!(locale, page_launcher),
+            Self::SettingsList => t!(locale, page_settings),
+            Self::SettingsEthernet => t!(locale, page_ethernet),
+            Self::SettingsWifi => t!(locale, page_wifi),
+            Self::SettingsBrightness => t!(locale, page_brightness),
+            Self::SettingsTheme => t!(locale, page_theme),
+            Self::SettingsLanguage => t!(locale, page_language),
+            Self::SettingsNtp => t!(locale, page_ntp),
+            Self::About => t!(locale, page_about),
         }
     }
 }
@@ -213,6 +233,11 @@ pub struct DeskHubState {
 }
 
 impl DeskHubState {
+    #[inline]
+    pub const fn locale(&self) -> Locale {
+        Locale::from_u8(self.cfg.locale)
+    }
+
     pub const fn new() -> Self {
         Self {
             page: Page::Home,

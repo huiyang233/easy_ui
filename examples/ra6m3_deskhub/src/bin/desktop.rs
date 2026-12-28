@@ -17,8 +17,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use easy_ui::prelude::*;
+use ra6m3_deskhub::i18n::{Locale, TextKey};
 use ra6m3_deskhub::state::{DeskHubState, NotifyKind, Page, WifiApInfo};
 use ra6m3_deskhub::storage::{parse_ipv4, DeskHubConfig, IpMode, NetMode, RECORD_SIZE};
+use ra6m3_deskhub::ui::font::DeskHubFont;
 use ra6m3_deskhub::ui::{build_root, Msg};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
@@ -165,7 +167,7 @@ impl GpuState {
 
 struct DesktopSim<Root> {
     gpu: Option<GpuState>,
-    app: App<Root, BuiltinFont>,
+    app: App<Root, DeskHubFont>,
     state: DeskHubState,
     mapper: DefaultInputMapper,
     cursor_pos: Point,
@@ -199,7 +201,7 @@ impl<Root: Widget<DeskHubState, Msg>> DesktopSim<Root> {
         let mut app = App::with_fonts(
             root,
             if init_dark { Theme::dark() } else { Theme::light() },
-            BuiltinFont,
+            DeskHubFont::load(),
         );
         app.set_focus_ring(FocusRingStyle::None);
         app.set_perf_overlay(PerfOverlayConfig::only_fps().corner(OverlayCorner::BottomRight));
@@ -245,6 +247,7 @@ impl<Root: Widget<DeskHubState, Msg>> DesktopSim<Root> {
                     1 => Page::SettingsWifi,
                     2 => Page::SettingsBrightness,
                     3 => Page::SettingsTheme,
+                    4 => Page::SettingsLanguage,
                     _ => Page::SettingsNtp,
                 };
             }
@@ -363,6 +366,12 @@ impl<Root: Widget<DeskHubState, Msg>> DesktopSim<Root> {
                     NotifyKind::Success,
                     if dark { "Theme: Dark (Saved)" } else { "Theme: Light (Saved)" },
                 );
+            }
+            Msg::SetLocale(idx) => {
+                let loc = Locale::from_u8(idx as u8);
+                s.cfg.locale = loc as u8;
+                s.config_dirty = true;
+                s.push_toast(NotifyKind::Success, TextKey::LangSavedToast.translate(loc));
             }
             Msg::TriggerNtpSync => {
                 if s.has_ip {

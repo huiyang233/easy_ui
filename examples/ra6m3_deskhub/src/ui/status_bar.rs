@@ -5,18 +5,18 @@
 //! - Center (240 px): Page title (hidden on Home)
 //! - Right (110 px): Mini clock `HH:MM` (hidden on Home) + Ethernet / WiFi icon (always far right)
 
+use crate::i18n::TextKey;
 use crate::net::protocol::{unix_to_datetime, UTC_PLUS_8_SECS};
 use crate::state::{DeskHubState, Page};
-use crate::ui::{icons, Msg, ShowIfExt};
+use crate::ui::{icons, LocaleButton, Msg, ShowIfExt};
 use core::fmt::Write as _;
 use easy_ui_core::prelude::*;
 
 /// Builds the balanced 3-zone 28 px status bar shown at the top of every screen.
 pub fn build_status_bar() -> impl Widget<DeskHubState, Msg> {
     // Left zone (110 px): `< Back` button
-    let back_btn = Button::new("< Back")
-        .on_click(Msg::Back)
-        .width(62.px())
+    let back_btn = LocaleButton::new(TextKey::Back, Msg::Back)
+        .width(72.px())
         .height(22.px())
         .visible_if(|s: &DeskHubState| s.page != Page::Home);
 
@@ -28,11 +28,9 @@ pub fn build_status_bar() -> impl Widget<DeskHubState, Msg> {
         .children((back_btn,));
 
     // Center zone (240 px): Page title centered dead-middle
-    let page_title = FormatLabel::<DeskHubState, 16>::new(|s, buf| {
-        let _ = write!(buf, "{}", s.page.title());
-    })
-    .text_token(ColorToken::Text)
-    .visible_if(|s: &DeskHubState| s.page != Page::Home);
+    let page_title = DynamicLabel::new(|s: &DeskHubState| s.page.title(s.locale()))
+        .text_token(ColorToken::Text)
+        .visible_if(|s: &DeskHubState| s.page != Page::Home);
 
     let center_zone = Row::new()
         .main_align(MainAlign::Center)

@@ -12,6 +12,7 @@ description = "Offline 4-bit anti-aliased .euf font subset baker for easy_ui"
 [dependencies]
 easy_ui_core.workspace = true
 fontdue.workspace = true
+toml.workspace = true
 
 [lints]
 workspace = true

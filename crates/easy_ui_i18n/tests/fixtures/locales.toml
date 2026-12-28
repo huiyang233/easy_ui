@@ -1,0 +1,25 @@
+[meta]
+default = "en"
+strict = false
+
+[meta.names]
+en = "English"
+zh = "简体中文"
+ja = "日本語"
+ko = "한국어"
+
+[settings]
+en = "Settings"
+zh = "设置"
+ja = "設定"
+ko = "설정"
+
+[wifi.title]
+en = "Wi-Fi"
+zh = "无线网络"
+ja = "Wi-Fi"
+ko = "와이파이"
+
+[fallback_only]
+en = "Default Text"
+zh = "默认文本"

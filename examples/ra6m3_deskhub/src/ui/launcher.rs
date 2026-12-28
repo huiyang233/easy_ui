@@ -1,5 +1,6 @@
-//! Horizontally swipeable App Launcher (`Carousel`) with crisp `Alpha4` `Image` icons + text.
+//! Horizontally swipeable App Launcher (`Carousel`) with crisp `Alpha4` `Image` icons + localized text.
 
+use crate::i18n::t;
 use crate::state::DeskHubState;
 use crate::ui::{icons, Msg};
 use easy_ui_core::prelude::*;
@@ -13,8 +14,8 @@ const LAUNCHER_CARD: Style = Style::new()
 fn app_card(
     icon: ImageData<'static>,
     tint: Color,
-    title: &'static str,
-    subtitle: &'static str,
+    title: fn(&DeskHubState) -> &str,
+    subtitle: fn(&DeskHubState) -> &str,
 ) -> impl Widget<DeskHubState, Msg> {
     Container::new(
         Column::new()
@@ -26,8 +27,8 @@ fn app_card(
                     .tint(tint)
                     .width(48.px())
                     .height(48.px()),
-                Label::new(title).text_token(ColorToken::Text),
-                Label::new(subtitle).text_token(ColorToken::TextMuted),
+                DynamicLabel::new(title).text_token(ColorToken::Text),
+                DynamicLabel::new(subtitle).text_token(ColorToken::TextMuted),
             )),
     )
     .style(LAUNCHER_CARD)
@@ -42,20 +43,20 @@ pub fn build_launcher_page() -> impl Widget<DeskHubState, Msg> {
     let settings_card = app_card(
         icons::ICON_SETTINGS,
         Color::rgb(56, 189, 248),
-        "Settings",
-        "Net, WiFi, Display",
+        |s| t!(s.locale(), page_settings),
+        |s| t!(s.locale(), launcher_settings_sub),
     );
     let about_card = app_card(
         icons::ICON_ABOUT,
         Color::rgb(52, 211, 153),
-        "About",
-        "RA6M3 HMI-Board",
+        |s| t!(s.locale(), page_about),
+        |s| t!(s.locale(), launcher_about_sub),
     );
     let clock_card = app_card(
         icons::ICON_CLOCK,
         Color::rgb(251, 191, 36),
-        "Clock",
-        "Back to Home",
+        |s| t!(s.locale(), launcher_clock),
+        |s| t!(s.locale(), launcher_clock_sub),
     );
 
     Container::new(
@@ -72,10 +73,10 @@ pub fn build_launcher_page() -> impl Widget<DeskHubState, Msg> {
                     .children((settings_card, about_card, clock_card))
                     .width(464.px())
                     .height(210.px()),
-                Row::new()
-                    .main_align(MainAlign::Center)
-                    .children((Label::new("Swipe left/right, tap card to open")
-                        .text_token(ColorToken::TextMuted),)),
+                Row::new().main_align(MainAlign::Center).children((
+                    DynamicLabel::new(|s: &DeskHubState| t!(s.locale(), launcher_hint))
+                        .text_token(ColorToken::TextMuted),
+                )),
             )),
     )
     .padding(Edges::xy(8, 6))

@@ -10,6 +10,7 @@ members = [
     "crates/easy_ui_wgpu",
     "crates/easy_ui_image_macros",
     "crates/easy_ui_image",
+    "crates/easy_ui_i18n",
     "crates/easy_ui_ttf",
     "tools/easy_ui_fontgen",
     "tools/easy_ui_bench",
@@ -45,6 +46,7 @@ easy_ui_ra_dave2d = { version = "0.4.0", path = "crates/easy_ui_ra_dave2d" }
 easy_ui_wgpu = { version = "0.4.0", path = "crates/easy_ui_wgpu" }
 easy_ui_image_macros = { version = "0.4.0", path = "crates/easy_ui_image_macros" }
 easy_ui_image = { version = "0.4.0", path = "crates/easy_ui_image" }
+easy_ui_i18n = { version = "0.4.0", path = "crates/easy_ui_i18n" }
 easy_ui_ttf = { version = "0.4.0", path = "crates/easy_ui_ttf" }
 embedded-graphics-core = "0.4"
 fontdue = { version = "0.9", default-features = false }
@@ -55,6 +57,7 @@ resvg = "0.45"
 softbuffer = "0.4"
 syn = { version = "2", features = ["full"] }
 tiny-skia = "0.11"
+toml = { version = "0.8", default-features = false, features = ["parse", "preserve_order"] }
 wgpu = "24"
 winit = "0.30"
 

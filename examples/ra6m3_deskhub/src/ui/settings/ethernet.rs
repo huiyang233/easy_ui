@@ -1,8 +1,9 @@
 //! Ethernet settings sub-page: Enable switch, DHCP/Static IP dropdown, and Static IP editor.
 
+use crate::i18n::{TextKey, t};
 use crate::state::DeskHubState;
 use crate::storage::IpMode;
-use crate::ui::{Msg, ShowIfExt};
+use crate::ui::{LocaleButton, Msg, ShowIfExt};
 use core::fmt::Write as _;
 use easy_ui_core::prelude::*;
 
@@ -20,18 +21,25 @@ pub fn build_ethernet_page() -> impl Widget<DeskHubState, Msg> {
         .main_align(MainAlign::SpaceBetween)
         .cross_align(CrossAlign::Center)
         .children((
-            Switch::new(|s: &DeskHubState| s.is_eth_enabled())
-                .label("Enable Ethernet")
-                .on_toggle(Msg::SetEthEnabled),
-            FormatLabel::<DeskHubState, 22>::new(|s, buf| {
+            Row::new()
+                .gap(8.px())
+                .cross_align(CrossAlign::Center)
+                .children((
+                    Switch::new(|s: &DeskHubState| s.is_eth_enabled())
+                        .on_toggle(Msg::SetEthEnabled),
+                    DynamicLabel::new(|s: &DeskHubState| t!(s.locale(), eth_enable))
+                        .text_token(ColorToken::Text),
+                )),
+            FormatLabel::<DeskHubState, 32>::new(|s, buf| {
+                let loc = s.locale();
                 if !s.is_eth_enabled() {
-                    let _ = write!(buf, "Disabled");
+                    let _ = write!(buf, "{}", t!(loc, eth_disabled));
                 } else if !s.eth_link_up {
-                    let _ = write!(buf, "No Cable");
+                    let _ = write!(buf, "{}", t!(loc, eth_no_cable));
                 } else if s.has_ip {
                     let _ = write!(buf, "{}.{}.{}.{}", s.ip[0], s.ip[1], s.ip[2], s.ip[3]);
                 } else {
-                    let _ = write!(buf, "Acquiring IP...");
+                    let _ = write!(buf, "{}", t!(loc, eth_acquiring));
                 }
             })
             .text_token(ColorToken::Primary),
@@ -41,7 +49,8 @@ pub fn build_ethernet_page() -> impl Widget<DeskHubState, Msg> {
         .main_align(MainAlign::SpaceBetween)
         .cross_align(CrossAlign::Center)
         .children((
-            Label::new("IP Mode").text_token(ColorToken::Text),
+            DynamicLabel::new(|s: &DeskHubState| t!(s.locale(), eth_ip_mode))
+                .text_token(ColorToken::Text),
             Select::new(IP_MODE_OPTIONS, |s: &DeskHubState| {
                 match s.cfg.eth_ip_mode {
                     IpMode::Dhcp => 0,
@@ -61,7 +70,8 @@ pub fn build_ethernet_page() -> impl Widget<DeskHubState, Msg> {
                     .main_align(MainAlign::SpaceBetween)
                     .cross_align(CrossAlign::Center)
                     .children((
-                        Label::new("Static IP").text_token(ColorToken::TextMuted),
+                        DynamicLabel::new(|s: &DeskHubState| t!(s.locale(), eth_static_ip))
+                            .text_token(ColorToken::TextMuted),
                         TextInput::new(
                             |s: &DeskHubState| &s.static_ip_buf,
                             |s: &mut DeskHubState| &mut s.static_ip_buf,
@@ -76,7 +86,8 @@ pub fn build_ethernet_page() -> impl Widget<DeskHubState, Msg> {
                     .main_align(MainAlign::SpaceBetween)
                     .cross_align(CrossAlign::Center)
                     .children((
-                        Label::new("Gateway").text_token(ColorToken::TextMuted),
+                        DynamicLabel::new(|s: &DeskHubState| t!(s.locale(), eth_gateway))
+                            .text_token(ColorToken::TextMuted),
                         TextInput::new(
                             |s: &DeskHubState| &s.static_gw_buf,
                             |s: &mut DeskHubState| &mut s.static_gw_buf,
@@ -87,12 +98,11 @@ pub fn build_ethernet_page() -> impl Widget<DeskHubState, Msg> {
                         .width(200.px())
                         .height(28.px()),
                     )),
-                Row::new()
-                    .main_align(MainAlign::End)
-                    .children((Button::new("Save & Apply")
-                        .on_click(Msg::ApplyStaticIp)
+                Row::new().main_align(MainAlign::End).children((
+                    LocaleButton::new(TextKey::EthSaveApply, Msg::ApplyStaticIp)
                         .width(126.px())
-                        .height(28.px()),)),
+                        .height(28.px()),
+                )),
             )),
     )
     .style(PANEL)
@@ -104,8 +114,9 @@ pub fn build_ethernet_page() -> impl Widget<DeskHubState, Msg> {
             .gap(6.px())
             .cross_align(CrossAlign::Start)
             .children((
-                Label::new("DHCP Automatic Configuration").text_token(ColorToken::Text),
-                Label::new("Unplugging or replugging the cable updates status automatically.")
+                DynamicLabel::new(|s: &DeskHubState| t!(s.locale(), eth_dhcp_title))
+                    .text_token(ColorToken::Text),
+                DynamicLabel::new(|s: &DeskHubState| t!(s.locale(), eth_dhcp_desc))
                     .text_token(ColorToken::TextMuted),
             )),
     )

@@ -1,0 +1,383 @@
+[meta]
+default = "zh"
+strict = true
+
+[meta.names]
+zh = "简体中文"
+en = "English"
+ja = "日本語"
+
+# Status bar & page titles
+[back]
+zh = "< 返回"
+en = "< Back"
+ja = "< 戻る"
+
+[page.home]
+zh = "DeskHub"
+en = "DeskHub"
+ja = "DeskHub"
+
+[page.launcher]
+zh = "应用"
+en = "Apps"
+ja = "アプリ"
+
+[page.settings]
+zh = "设置"
+en = "Settings"
+ja = "設定"
+
+[page.ethernet]
+zh = "以太网"
+en = "Ethernet"
+ja = "イーサネット"
+
+[page.wifi]
+zh = "无线网络"
+en = "Wi-Fi"
+ja = "Wi-Fi"
+
+[page.brightness]
+zh = "屏幕亮度"
+en = "Brightness"
+ja = "明るさ"
+
+[page.theme]
+zh = "外观主题"
+en = "Theme"
+ja = "テーマ"
+
+[page.language]
+zh = "语言设置"
+en = "Language"
+ja = "言語設定"
+
+[page.ntp]
+zh = "时间同步"
+en = "NTP Sync"
+ja = "時刻同期"
+
+[page.about]
+zh = "关于本机"
+en = "About"
+ja = "端末情報"
+
+# Home clock page
+[home.ntp_synced]
+zh = "NTP 已同步"
+en = "NTP Synced"
+ja = "NTP 同期済"
+
+[home.local_clock]
+zh = "本地时钟"
+en = "Local Clock"
+ja = "ローカル時刻"
+
+[home.tap_hint]
+zh = "点击屏幕任意处打开菜单"
+en = "Tap anywhere to open menu"
+ja = "画面をタップしてメニューを開く"
+
+# Launcher page
+[launcher.settings_sub]
+zh = "网络、显示、语言"
+en = "Net, Display, Lang"
+ja = "ネット・表示・言語"
+
+[launcher.about_sub]
+zh = "RA6M3 HMI-Board"
+en = "RA6M3 HMI-Board"
+ja = "RA6M3 HMI-Board"
+
+[launcher.clock]
+zh = "时钟"
+en = "Clock"
+ja = "時計"
+
+[launcher.clock_sub]
+zh = "返回主屏幕"
+en = "Back to Home"
+ja = "ホームへ戻る"
+
+[launcher.hint]
+zh = "左右滑动切换，点击居中卡片进入"
+en = "Swipe left/right, tap card to open"
+ja = "左右スワイプ・中央カードをタップ"
+
+# Settings list items
+[set.eth]
+zh = "以太网设置"
+en = "Ethernet Settings"
+ja = "イーサネット設定"
+
+[set.wifi]
+zh = "无线网络 (Wi-Fi)"
+en = "Wi-Fi Settings"
+ja = "Wi-Fi 設定"
+
+[set.brightness]
+zh = "屏幕亮度"
+en = "Screen Brightness"
+ja = "画面の明るさ"
+
+[set.theme]
+zh = "外观主题"
+en = "Theme"
+ja = "テーマ"
+
+[set.language]
+zh = "语言"
+en = "Language"
+ja = "言語"
+
+[set.ntp]
+zh = "NTP 网络校时"
+en = "NTP Time Sync"
+ja = "NTP 時刻同期"
+
+# Ethernet page
+[eth.enable]
+zh = "启用以太网"
+en = "Enable Ethernet"
+ja = "イーサネット有効"
+
+[eth.disabled]
+zh = "已关闭"
+en = "Disabled"
+ja = "無効"
+
+[eth.no_cable]
+zh = "未插网线"
+en = "No Cable"
+ja = "ケーブル未接続"
+
+[eth.acquiring]
+zh = "获取 IP 中..."
+en = "Acquiring IP..."
+ja = "IP 取得中..."
+
+[eth.ip_mode]
+zh = "IP 模式"
+en = "IP Mode"
+ja = "IP モード"
+
+[eth.static_ip]
+zh = "静态 IP"
+en = "Static IP"
+ja = "静的 IP"
+
+[eth.gateway]
+zh = "默认网关"
+en = "Gateway"
+ja = "ゲートウェイ"
+
+[eth.save_apply]
+zh = "保存并应用"
+en = "Save & Apply"
+ja = "保存して適用"
+
+[eth.dhcp_title]
+zh = "DHCP 自动获取网络配置"
+en = "DHCP Automatic Configuration"
+ja = "DHCP 自動ネットワーク設定"
+
+[eth.dhcp_desc]
+zh = "插拔网线时将自动检测并更新连接状态"
+en = "Cable hotplug updates status automatically."
+ja = "ケーブルの抜差しを自動検出します"
+
+# WiFi page
+[wifi.enable]
+zh = "启用 Wi-Fi"
+en = "Enable Wi-Fi"
+ja = "Wi-Fi 有効"
+
+[wifi.refresh]
+zh = "刷新"
+en = "Refresh"
+ja = "更新"
+
+[wifi.off_hint]
+zh = "Wi-Fi 已关闭，请先开启或点击刷新"
+en = "Wi-Fi is OFF — enable or tap Refresh"
+ja = "Wi-Fi はオフです・有効にするか更新"
+
+[wifi.scanning]
+zh = "正在扫描附近无线网络..."
+en = "Scanning nearby Wi-Fi networks..."
+ja = "周辺の Wi-Fi をスキャン中..."
+
+[wifi.no_hw]
+zh = "未检测到 RW007 无线模块"
+en = "RW007 module not detected"
+ja = "RW007 モジュール未検出"
+
+[wifi.empty]
+zh = "未搜索到网络，请点击刷新"
+en = "No networks found — tap Refresh"
+ja = "ネットワーク未検出・更新をタップ"
+
+[wifi.connect_to]
+zh = "连接到"
+en = "Connect to"
+ja = "接続先"
+
+[wifi.cancel]
+zh = "取消"
+en = "Cancel"
+ja = "キャンセル"
+
+[wifi.connect]
+zh = "连接"
+en = "Connect"
+ja = "接続"
+
+# Display & Brightness & Theme
+[disp.pwm]
+zh = "背光亮度 PWM"
+en = "Backlight PWM"
+ja = "バックライト PWM"
+
+[disp.auto_save]
+zh = "修改后将自动持久化保存到 DataFlash"
+en = "Changes are automatically saved to Data Flash."
+ja = "変更は自動的に DataFlash に保存されます"
+
+[theme.dark]
+zh = "深色模式"
+en = "Dark Mode"
+ja = "ダークモード"
+
+[theme.dark_desc]
+zh = "低眩光、高对比度"
+en = "Low glare, high contrast"
+ja = "低グレア・高コントラスト"
+
+[theme.use_dark]
+zh = "切换深色"
+en = "Use Dark"
+ja = "ダークにする"
+
+[theme.light]
+zh = "浅色模式"
+en = "Light Mode"
+ja = "ライトモード"
+
+[theme.light_desc]
+zh = "日间清晰护眼"
+en = "Crisp daytime visibility"
+ja = "日中も見やすい配色"
+
+[theme.use_light]
+zh = "切换浅色"
+en = "Use Light"
+ja = "ライトにする"
+
+[theme.active]
+zh = "当前主题"
+en = "Active Theme"
+ja = "現在のテーマ"
+
+[theme.dark_name]
+zh = "深色"
+en = "Dark"
+ja = "ダーク"
+
+[theme.light_name]
+zh = "浅色"
+en = "Light"
+ja = "ライト"
+
+# Language page
+[lang.hint]
+zh = "选择系统显示语言（自动保存，立即生效）"
+en = "Select system language (saved automatically)"
+ja = "表示言語を選択（自動保存・即時反映）"
+
+[lang.saved_toast]
+zh = "语言已切换"
+en = "Language Updated"
+ja = "言語を変更しました"
+
+# NTP page
+[ntp.syncing]
+zh = "正在连接阿里云 NTP 服务器..."
+en = "Syncing with Aliyun NTP..."
+ja = "NTP サーバーと同期中..."
+
+[ntp.synced]
+zh = "状态：已同步 (UTC+8 北京时间)"
+en = "Status: Synced (UTC+8 Beijing)"
+ja = "状態：同期済み (UTC+8)"
+
+[ntp.unsynced]
+zh = "状态：尚未同步"
+en = "Status: Not synced yet"
+ja = "状態：未同期"
+
+[ntp.sync_now]
+zh = "立即同步"
+en = "Sync Now"
+ja = "今すぐ同期"
+
+# About page
+[about.hardware]
+zh = "硬件信息"
+en = "Hardware"
+ja = "ハードウェア"
+
+[about.board]
+zh = "开发板"
+en = "Board"
+ja = "ボード"
+
+[about.mcu]
+zh = "主控芯片"
+en = "MCU"
+ja = "MCU"
+
+[about.clock]
+zh = "主频"
+en = "Clock"
+ja = "クロック"
+
+[about.gpu]
+zh = "图形加速"
+en = "GPU"
+ja = "GPU"
+
+[about.lcd]
+zh = "显示屏"
+en = "LCD"
+ja = "画面"
+
+[about.temp]
+zh = "芯片温度"
+en = "Temp"
+ja = "温度"
+
+[about.system]
+zh = "系统与网络"
+en = "System & Network"
+ja = "システムと通信"
+
+[about.mode]
+zh = "网络模式"
+en = "Mode"
+ja = "モード"
+
+[about.offline]
+zh = "离线"
+en = "Offline"
+ja = "オフライン"
+
+[about.flash]
+zh = "持久存储"
+en = "Flash"
+ja = "保存領域"
+
+[about.uptime]
+zh = "运行时间"
+en = "Uptime"
+ja = "稼働時間"

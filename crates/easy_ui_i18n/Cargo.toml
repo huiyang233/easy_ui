@@ -1,0 +1,29 @@
+[package]
+name = "easy_ui_i18n"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Compile-time TOML internationalization (i18n) proc-macro for Easy UI — zero-RAM, no_std, arbitrary locales"
+
+[lib]
+proc-macro = true
+
+[features]
+default = []
+# Explicit locale passing: `t!(lang, key)` — pure function, zero global state.
+explicit = []
+# Global atomic locale: `set_locale(Locale::Zh)` + `t!(key)` — backed by `core::sync::atomic::AtomicU8`.
+global = []
+
+[dependencies]
+proc-macro2.workspace = true
+quote.workspace = true
+syn.workspace = true
+toml.workspace = true
+
+[lints]
+workspace = true

@@ -25,6 +25,10 @@ jobs:
         run: cargo test --workspace
       - name: Core tests (fast-shapes)
         run: cargo test -p easy_ui_core --features fast-shapes
+      - name: i18n tests (explicit & global modes)
+        run: |
+          cargo test -p easy_ui_i18n --features explicit
+          cargo test -p easy_ui_i18n --features global
 
   embedded-stm32f407:
     name: Embedded no_std Check (STM32F407 Cortex-M4F)

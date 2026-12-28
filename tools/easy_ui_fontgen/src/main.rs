@@ -44,6 +44,8 @@ struct CliArgs {
     presets: Vec<String>,
     extra_chars: String,
     chars_files: Vec<PathBuf>,
+    toml_files: Vec<PathBuf>,
+    toml_locales: Vec<String>,
 }
 
 fn parse_args() -> Result<CliArgs, String> {
@@ -59,6 +61,8 @@ fn parse_args() -> Result<CliArgs, String> {
     let mut presets = Vec::new();
     let mut extra_chars = String::new();
     let mut chars_files = Vec::new();
+    let mut toml_files = Vec::new();
+    let mut toml_locales = Vec::new();
 
     while let Some(flag) = args.next() {
         match flag.as_str() {
@@ -115,9 +119,17 @@ fn parse_args() -> Result<CliArgs, String> {
                 let val = args.next().ok_or("Missing value for --chars-file")?;
                 chars_files.push(PathBuf::from(val));
             }
+            "--toml" => {
+                let val = args.next().ok_or("Missing value for --toml")?;
+                toml_files.push(PathBuf::from(val));
+            }
+            "--locale" => {
+                let val = args.next().ok_or("Missing value for --locale")?;
+                toml_locales.push(val);
+            }
             "--help" | "-h" => {
                 return Err(
-                    "Usage: easy_ui_fontgen --ttf <font> --out <out.euf> [--size 16] [--gamma 0.55] [--mono] [--v2|--format v1|v2] [--index 0] [--preset ascii|common] [--scan-dir <dir>] [--chars <str>] [--chars-file <file>]"
+                    "Usage: easy_ui_fontgen --ttf <font> --out <out.euf> [--size 16] [--gamma 0.55] [--mono] [--v2|--format v1|v2] [--index 0] [--preset ascii|common] [--scan-dir <dir>] [--toml <locales.toml> [--locale <code|all>]] [--chars <str>] [--chars-file <file>]"
                         .to_string(),
                 );
             }
@@ -140,7 +152,58 @@ fn parse_args() -> Result<CliArgs, String> {
         presets,
         extra_chars,
         chars_files,
+        toml_files,
+        toml_locales,
     })
+}
+
+/// Extracts characters from an `easy_ui_i18n` TOML catalog for the requested locale(s) (or all locales when empty / `"all"`).
+fn scan_i18n_toml(
+    path: &Path,
+    locales: &[String],
+    charset: &mut BTreeSet<char>,
+) -> Result<(), String> {
+    let raw = fs::read_to_string(path)
+        .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+    let table: toml::Table = toml::from_str(&raw)
+        .map_err(|e| format!("Failed to parse TOML {}: {e}", path.display()))?;
+    let include_all = locales.is_empty() || locales.iter().any(|l| l == "all");
+
+    fn collect_table(
+        tbl: &toml::Table,
+        locales: &[String],
+        include_all: bool,
+        in_meta: bool,
+        charset: &mut BTreeSet<char>,
+    ) {
+        for (k, v) in tbl {
+            if in_meta && k != "names" {
+                continue;
+            }
+            match v {
+                toml::Value::String(s) => {
+                    if include_all || locales.iter().any(|l| l == k) {
+                        for ch in s.chars() {
+                            if !ch.is_control() {
+                                charset.insert(ch);
+                            }
+                        }
+                    }
+                }
+                toml::Value::Table(sub) => {
+                    collect_table(sub, locales, include_all, false, charset);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    for (k, v) in &table {
+        if let toml::Value::Table(sub) = v {
+            collect_table(sub, locales, include_all, k == "meta", charset);
+        }
+    }
+    Ok(())
 }
 
 /// Recursively scans `.rs` source files and extracts all non-control characters found in string literals.
@@ -263,6 +326,10 @@ fn run() -> Result<(), String> {
                 charset.insert(ch);
             }
         }
+    }
+
+    for toml_file in &cli.toml_files {
+        scan_i18n_toml(toml_file, &cli.toml_locales, &mut charset)?;
     }
 
     let (line_height, ascent) = if let Some(lm) = font.horizontal_line_metrics(cli.size) {

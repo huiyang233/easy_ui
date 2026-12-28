@@ -220,4 +220,33 @@ impl Dave2dOps for Ra6m3Dave2d {
         );
         Ok(true)
     }
+
+    #[inline]
+    fn blend_a8_mask(
+        &mut self,
+        fb: &mut [u16],
+        fb_stride: u32,
+        dst_x: u32,
+        dst_y: u32,
+        mask: &[u8],
+        mask_stride: u32,
+        w: u32,
+        h: u32,
+        rgb565: u16,
+        alpha: u8,
+    ) -> Result<bool, Self::Error> {
+        self.drw.blend_a8_mask(
+            fb,
+            fb_stride,
+            dst_x,
+            dst_y,
+            mask,
+            mask_stride,
+            w,
+            h,
+            rgb565,
+            alpha,
+        );
+        Ok(true)
+    }
 }

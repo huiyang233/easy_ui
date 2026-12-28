@@ -1,5 +1,6 @@
 //! About page displaying RA6M3 HMI-Board hardware, network, and runtime info.
 
+use crate::i18n::t;
 use crate::state::DeskHubState;
 use crate::storage::NetMode;
 use crate::ui::Msg;
@@ -13,14 +14,14 @@ const INFO_CARD: Style = Style::new()
     .padding(Edges::all(10));
 
 fn info_row(
-    label: &'static str,
+    label: fn(&DeskHubState) -> &str,
     val_widget: impl Widget<DeskHubState, Msg>,
 ) -> impl Widget<DeskHubState, Msg> {
     Row::new()
         .main_align(MainAlign::SpaceBetween)
         .cross_align(CrossAlign::Center)
         .children((
-            Label::new(label).text_token(ColorToken::TextMuted),
+            DynamicLabel::new(label).text_token(ColorToken::TextMuted),
             val_widget,
         ))
 }
@@ -29,19 +30,40 @@ fn info_row(
 pub fn build_about_page() -> impl Widget<DeskHubState, Msg> {
     let left = Container::new(
         Column::new()
-            .gap(10.px())
+            .gap(8.px())
             .cross_align(CrossAlign::Stretch)
             .children((
-                Label::new("Hardware").text_token(ColorToken::Primary),
-                info_row("Board", Label::new("HMI-Board").text_token(ColorToken::Text)),
-                info_row("MCU", Label::new("R7FA6M3AH").text_token(ColorToken::Text)),
-                info_row("Clock", Label::new("120 MHz PLL").text_token(ColorToken::Text)),
-                info_row("GPU", Label::new("TES D/AVE 2D").text_token(ColorToken::Text)),
-                info_row("LCD", Label::new("480x272 60Hz").text_token(ColorToken::Text)),
+                DynamicLabel::new(|s: &DeskHubState| t!(s.locale(), about_hardware))
+                    .text_token(ColorToken::Primary),
                 info_row(
-                    "Temp",
+                    |s| t!(s.locale(), about_board),
+                    Label::new("HMI-Board").text_token(ColorToken::Text),
+                ),
+                info_row(
+                    |s| t!(s.locale(), about_mcu),
+                    Label::new("R7FA6M3AH").text_token(ColorToken::Text),
+                ),
+                info_row(
+                    |s| t!(s.locale(), about_clock),
+                    Label::new("120 MHz PLL").text_token(ColorToken::Text),
+                ),
+                info_row(
+                    |s| t!(s.locale(), about_gpu),
+                    Label::new("TES D/AVE 2D").text_token(ColorToken::Text),
+                ),
+                info_row(
+                    |s| t!(s.locale(), about_lcd),
+                    Label::new("480x272 60Hz").text_token(ColorToken::Text),
+                ),
+                info_row(
+                    |s| t!(s.locale(), about_temp),
                     FormatLabel::<DeskHubState, 12>::new(|s, buf| {
-                        let _ = write!(buf, "{}.{} C", s.temp_deci_c / 10, (s.temp_deci_c % 10).abs());
+                        let _ = write!(
+                            buf,
+                            "{}.{} C",
+                            s.temp_deci_c / 10,
+                            (s.temp_deci_c % 10).abs()
+                        );
                     })
                     .text_token(ColorToken::Text),
                 ),
@@ -53,54 +75,53 @@ pub fn build_about_page() -> impl Widget<DeskHubState, Msg> {
 
     let right = Container::new(
         Column::new()
-            .gap(10.px())
+            .gap(8.px())
             .cross_align(CrossAlign::Stretch)
             .children((
-                Label::new("System & Network").text_token(ColorToken::Primary),
+                DynamicLabel::new(|s: &DeskHubState| t!(s.locale(), about_system))
+                    .text_token(ColorToken::Primary),
                 info_row(
-                    "Mode",
-                    FormatLabel::<DeskHubState, 12>::new(|s, buf| {
-                        let _ = write!(
-                            buf,
-                            "{}",
-                            match s.cfg.net_mode {
-                                NetMode::Off => "Offline",
-                                NetMode::Ethernet => "Ethernet",
-                                NetMode::Wifi => "WiFi",
-                            }
-                        );
+                    |s| t!(s.locale(), about_mode),
+                    DynamicLabel::new(|s: &DeskHubState| match s.cfg.net_mode {
+                        NetMode::Off => t!(s.locale(), about_offline),
+                        NetMode::Ethernet => t!(s.locale(), page_ethernet),
+                        NetMode::Wifi => t!(s.locale(), page_wifi),
                     })
                     .text_token(ColorToken::Text),
                 ),
                 info_row(
-                    "IP",
+                    |s| t!(s.locale(), eth_static_ip),
                     FormatLabel::<DeskHubState, 18>::new(|s, buf| {
                         if s.has_ip {
-                            let _ = write!(buf, "{}.{}.{}.{}", s.ip[0], s.ip[1], s.ip[2], s.ip[3]);
+                            let _ =
+                                write!(buf, "{}.{}.{}.{}", s.ip[0], s.ip[1], s.ip[2], s.ip[3]);
                         } else {
                             let _ = write!(buf, "---");
                         }
                     })
                     .text_token(ColorToken::Text),
                 ),
+                Row::new()
+                    .main_align(MainAlign::SpaceBetween)
+                    .cross_align(CrossAlign::Center)
+                    .children((
+                        Label::new("MAC").text_token(ColorToken::TextMuted),
+                        FormatLabel::<DeskHubState, 18>::new(|s, buf| {
+                            let m = s.mac;
+                            let _ = write!(
+                                buf,
+                                "{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
+                                m[0], m[1], m[2], m[3], m[4], m[5]
+                            );
+                        })
+                        .text_token(ColorToken::Text),
+                    )),
                 info_row(
-                    "MAC",
-                    FormatLabel::<DeskHubState, 18>::new(|s, buf| {
-                        let m = s.mac;
-                        let _ = write!(
-                            buf,
-                            "{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
-                            m[0], m[1], m[2], m[3], m[4], m[5]
-                        );
-                    })
-                    .text_token(ColorToken::Text),
-                ),
-                info_row(
-                    "Flash",
+                    |s| t!(s.locale(), about_flash),
                     Label::new("64KB DataFlash").text_token(ColorToken::Text),
                 ),
                 info_row(
-                    "Uptime",
+                    |s| t!(s.locale(), about_uptime),
                     FormatLabel::<DeskHubState, 12>::new(|s, buf| {
                         let _ = write!(buf, "{} s", s.uptime_secs);
                     })
@@ -119,7 +140,7 @@ pub fn build_about_page() -> impl Widget<DeskHubState, Msg> {
             .cross_align(CrossAlign::Center)
             .children((left, right)),
     )
-    .padding(Edges::all(10))
+    .padding(Edges::xy(10, 12))
     .width(480.px())
     .height(244.px())
 }

@@ -1,8 +1,9 @@
 //! NTP Time Synchronization sub-page (status + single Sync button).
 
+use crate::i18n::{TextKey, t};
 use crate::net::protocol::{unix_to_datetime, UTC_PLUS_8_SECS};
 use crate::state::DeskHubState;
-use crate::ui::Msg;
+use crate::ui::{LocaleButton, Msg};
 use core::fmt::Write as _;
 use easy_ui_core::prelude::*;
 
@@ -30,26 +31,29 @@ pub fn build_ntp_page() -> impl Widget<DeskHubState, Msg> {
                         );
                     })
                     .text_token(ColorToken::Text),
-                    FormatLabel::<DeskHubState, 34>::new(|s, buf| {
+                    DynamicLabel::new(|s: &DeskHubState| {
+                        let loc = s.locale();
                         if s.ntp_syncing {
-                            let _ = write!(buf, "Syncing with Aliyun NTP...");
+                            t!(loc, ntp_syncing)
                         } else if s.ntp_synced {
-                            let _ = write!(buf, "Status: Synced (UTC+8 Beijing)");
+                            t!(loc, ntp_synced)
                         } else {
-                            let _ = write!(buf, "Status: Not synced yet");
+                            t!(loc, ntp_unsynced)
                         }
                     })
                     .text_token(ColorToken::TextMuted),
-                    Button::new("Sync Now")
-                        .on_click(Msg::TriggerNtpSync)
+                    LocaleButton::new(TextKey::NtpSyncNow, Msg::TriggerNtpSync)
                         .width(150.px())
                         .height(38.px()),
                 )),
         )
         .style(PANEL)
-        .height(190.px()),
+        .width(440.px())
+        .height(204.px())
+        .main_align(MainAlign::Center)
+        .cross_align(CrossAlign::Center),
     )
-    .padding(Edges::all(24))
+    .padding(Edges::all(20))
     .width(480.px())
     .height(244.px())
 }

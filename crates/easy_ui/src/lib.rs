@@ -10,6 +10,7 @@
 //! - `wgpu`: cross-platform GPU renderer
 //! - `image` / `image-bmp` / `image-runtime`: compile-time `image!` macro & optional runtime decoders
 //! - `ttf`: runtime anti-aliased TTF/OTF/TTC font provider (`fontdue`)
+//! - `i18n` / `i18n-global`: compile-time TOML `i18n!` macro (mutually exclusive explicit `t!(lang, key)` vs global `t!(key)`)
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -37,6 +38,9 @@ pub use easy_ui_image as image;
 
 #[cfg(feature = "ttf")]
 pub use easy_ui_ttf as ttf;
+
+#[cfg(any(feature = "i18n", feature = "i18n-global"))]
+pub use easy_ui_i18n::i18n;
 
 /// Unified prelude re-exporting core types plus enabled backend/asset conveniences.
 pub mod prelude {
@@ -76,4 +80,7 @@ pub mod prelude {
 
     #[cfg(feature = "ttf")]
     pub use easy_ui_ttf::{TtfError, TtfFont};
+
+    #[cfg(any(feature = "i18n", feature = "i18n-global"))]
+    pub use easy_ui_i18n::i18n;
 }
