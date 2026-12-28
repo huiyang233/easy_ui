@@ -1,11 +1,13 @@
-//! `easy_ui_wgpu` — GPU rendering backend based on `wgpu` (`#![forbid(unsafe_code)]`).
+//! `easy_ui_wgpu` — True GPU rendering backend based on `wgpu` (`#![forbid(unsafe_code)]`).
 //!
 //! Features:
-//! - Provides [`WgpuCanvasRenderer`] implementing `easy_ui_core::Renderer` (with pixel-level dirty-rect tracking, guaranteeing exact Z-order for complex overlays and transparency stacks);
-//! - Provides [`WgpuPresenter`] (built-in WGSL fullscreen shader pipeline + incremental `write_texture` upload of dirty rows only), attachable directly to a `winit` window `wgpu::Surface` or a headless offscreen texture.
+//! - [`WgpuVectorRenderer`] + [`WgpuVectorPresenter`]: true hardware WGSL analytic-SDF instanced GPU renderer
+//!   (renders rounded rects, borders, circles, thick lines, trapezoids, ring arcs, and glyphs directly on Metal/Vulkan/DX12);
+//! - [`WgpuCanvasRenderer`] + [`WgpuPresenter`]: RGBA8 staging canvas with incremental dirty-row texture upload.
 
 #![forbid(unsafe_code)]
 
 pub mod gpu;
 
+pub use gpu::vector::{VECTOR_WGSL, WgpuVectorPresenter, WgpuVectorRenderer};
 pub use gpu::{BLIT_WGSL, WgpuCanvasRenderer, WgpuPresenter};

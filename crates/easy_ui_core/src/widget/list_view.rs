@@ -56,6 +56,8 @@ pub struct ListView<State, Item, Msg, S: StyleRef = Style> {
     overflow: Overflow,
     confirm_to_scroll: bool,
     active_index: u16,
+    pressed_index: u16,
+    last_focused_idx: u16,
     last_rect: CompactRect,
     style: S,
     _marker: PhantomData<fn() -> Item>,
@@ -80,6 +82,8 @@ impl<State, Item, Msg> ListView<State, Item, Msg, Style> {
             overflow: Overflow::Auto(Axis::Vertical),
             confirm_to_scroll: false,
             active_index: 0,
+            pressed_index: u16::MAX,
+            last_focused_idx: u16::MAX,
             last_rect: CompactRect::ZERO,
             style: Style::new()
                 .padding(Edges::all(4))
@@ -110,6 +114,8 @@ impl<State, Item, Msg, S: StyleRef> ListView<State, Item, Msg, S> {
             overflow: self.overflow,
             confirm_to_scroll: self.confirm_to_scroll,
             active_index: self.active_index,
+            pressed_index: self.pressed_index,
+            last_focused_idx: self.last_focused_idx,
             last_rect: self.last_rect,
             style,
             _marker: PhantomData,
@@ -282,19 +288,24 @@ impl<State, Item, Msg, S: StyleRef> Widget<State, Msg> for ListView<State, Item,
             } else {
                 let base_slot = ctx.focus_cursor;
                 ctx.focus_cursor = ctx.focus_cursor.saturating_add(items.len());
-                // Smoothly scroll the focused row into view if focus falls inside this list
+                // Smoothly scroll the focused row into view ONLY when focus actually changes
+                // (prevents touchscreen scroll/drag from snapping back to the previously focused row)
                 if ctx.focus.current() >= base_slot
                     && ctx.focus.current() < base_slot.saturating_add(items.len())
                 {
                     let local_idx = ctx.focus.current().saturating_sub(base_slot);
-                    let item_y = (local_idx as u32).saturating_mul(stride) as i32;
-                    self.scroll.ensure_visible(
-                        item_y,
-                        i32::from(self.item_height),
-                        content.size.height as i32,
-                    );
+                    if local_idx != usize::from(self.last_focused_idx) {
+                        self.last_focused_idx = local_idx.min(usize::from(u16::MAX - 1)) as u16;
+                        let item_y = (local_idx as u32).saturating_mul(stride) as i32;
+                        self.scroll.ensure_visible(
+                            item_y,
+                            i32::from(self.item_height),
+                            content.size.height as i32,
+                        );
+                    }
                     (Some(local_idx), None)
                 } else {
+                    self.last_focused_idx = u16::MAX;
                     (None, None)
                 }
             };
@@ -358,6 +369,14 @@ impl<State, Item, Msg, S: StyleRef> Widget<State, Msg> for ListView<State, Item,
                     inherited.font,
                     row_fg,
                 )?;
+                if usize::from(self.pressed_index) == idx {
+                    ctx.renderer.draw_rounded_rect(
+                        row_rect,
+                        4,
+                        Some(ctx.theme.pressed_overlay),
+                        None,
+                    )?;
+                }
             }
 
             // Draw the right-side vertical scrollbar
@@ -466,7 +485,36 @@ impl<State, Item, Msg, S: StyleRef> Widget<State, Msg> for ListView<State, Item,
                 }
                 EventResult::Ignored
             }
+            UiEvent::Pointer(PointerEvent::PressDown(pos)) => {
+                if content.contains(pos) {
+                    let local_y = pos
+                        .y
+                        .saturating_sub(content.top())
+                        .saturating_add(self.scroll.current_offset());
+                    if local_y >= 0 {
+                        let stride = self.stride().max(1);
+                        let idx = (local_y as u32 / stride) as usize;
+                        if idx < len {
+                            self.pressed_index = idx.min(usize::from(u16::MAX - 1)) as u16;
+                            ctx.changed = true;
+                            return EventResult::Consumed;
+                        }
+                    }
+                }
+                EventResult::Ignored
+            }
+            UiEvent::Pointer(PointerEvent::PressUp(_)) => {
+                if self.pressed_index != u16::MAX {
+                    self.pressed_index = u16::MAX;
+                    ctx.changed = true;
+                }
+                EventResult::Ignored
+            }
             UiEvent::Pointer(PointerEvent::DragStart { start, .. }) => {
+                if self.pressed_index != u16::MAX {
+                    self.pressed_index = u16::MAX;
+                    ctx.changed = true;
+                }
                 if self.scroll.max_scroll() > 0 && content.contains(start) {
                     self.scroll.begin_drag();
                     return EventResult::Consumed;
@@ -481,10 +529,15 @@ impl<State, Item, Msg, S: StyleRef> Widget<State, Msg> for ListView<State, Item,
                 EventResult::Ignored
             }
             UiEvent::Pointer(PointerEvent::DragEnd { .. } | PointerEvent::Cancel) => {
+                if self.pressed_index != u16::MAX {
+                    self.pressed_index = u16::MAX;
+                    ctx.changed = true;
+                }
                 self.scroll.end_drag();
                 EventResult::Ignored
             }
             UiEvent::Pointer(PointerEvent::Click(pos)) => {
+                self.pressed_index = u16::MAX;
                 if content.contains(pos) {
                     let local_y = pos
                         .y
@@ -498,6 +551,7 @@ impl<State, Item, Msg, S: StyleRef> Widget<State, Msg> for ListView<State, Item,
                                 self.active_index = idx.min(usize::from(u16::MAX)) as u16;
                                 ctx.focus.set_current(base_slot);
                             } else {
+                                self.last_focused_idx = idx.min(usize::from(u16::MAX - 1)) as u16;
                                 ctx.focus.set_current(base_slot.saturating_add(idx));
                             }
                             ctx.changed = true;
@@ -564,6 +618,8 @@ pub struct CustomListView<State, Item, Msg, P, S: StyleRef = Style> {
     overflow: Overflow,
     confirm_to_scroll: bool,
     active_index: u16,
+    pressed_index: u16,
+    last_focused_idx: u16,
     last_rect: CompactRect,
     style: S,
     _marker: PhantomData<fn() -> Item>,
@@ -585,6 +641,8 @@ impl<State, Item, Msg, P> CustomListView<State, Item, Msg, P, Style> {
             overflow: Overflow::Auto(Axis::Vertical),
             confirm_to_scroll: false,
             active_index: 0,
+            pressed_index: u16::MAX,
+            last_focused_idx: u16::MAX,
             last_rect: CompactRect::ZERO,
             style: Style::new()
                 .padding(Edges::all(4))
@@ -615,6 +673,8 @@ impl<State, Item, Msg, P, S: StyleRef> CustomListView<State, Item, Msg, P, S> {
             overflow: self.overflow,
             confirm_to_scroll: self.confirm_to_scroll,
             active_index: self.active_index,
+            pressed_index: self.pressed_index,
+            last_focused_idx: self.last_focused_idx,
             last_rect: self.last_rect,
             style,
             _marker: PhantomData,
@@ -792,14 +852,18 @@ where
                     && ctx.focus.current() < base_slot.saturating_add(items.len())
                 {
                     let local_idx = ctx.focus.current().saturating_sub(base_slot);
-                    let item_y = (local_idx as u32).saturating_mul(stride) as i32;
-                    self.scroll.ensure_visible(
-                        item_y,
-                        i32::from(self.item_height),
-                        content.size.height as i32,
-                    );
+                    if local_idx != usize::from(self.last_focused_idx) {
+                        self.last_focused_idx = local_idx.min(usize::from(u16::MAX - 1)) as u16;
+                        let item_y = (local_idx as u32).saturating_mul(stride) as i32;
+                        self.scroll.ensure_visible(
+                            item_y,
+                            i32::from(self.item_height),
+                            content.size.height as i32,
+                        );
+                    }
                     Some(local_idx)
                 } else {
+                    self.last_focused_idx = u16::MAX;
                     None
                 }
             };
@@ -840,6 +904,14 @@ where
                     ctx.renderer,
                 );
                 self.item_painter.paint_item(item, idx, is_focused, &mut painter)?;
+                if usize::from(self.pressed_index) == idx {
+                    ctx.renderer.draw_rounded_rect(
+                        row_rect,
+                        6,
+                        Some(ctx.theme.pressed_overlay),
+                        None,
+                    )?;
+                }
                 if row_pushed {
                     ctx.renderer.pop_clip();
                 }
@@ -950,7 +1022,36 @@ where
                 }
                 EventResult::Ignored
             }
+            UiEvent::Pointer(PointerEvent::PressDown(pos)) => {
+                if content.contains(pos) {
+                    let local_y = pos
+                        .y
+                        .saturating_sub(content.top())
+                        .saturating_add(self.scroll.current_offset());
+                    if local_y >= 0 {
+                        let stride = self.stride().max(1);
+                        let idx = (local_y as u32 / stride) as usize;
+                        if idx < len {
+                            self.pressed_index = idx.min(usize::from(u16::MAX - 1)) as u16;
+                            ctx.changed = true;
+                            return EventResult::Consumed;
+                        }
+                    }
+                }
+                EventResult::Ignored
+            }
+            UiEvent::Pointer(PointerEvent::PressUp(_)) => {
+                if self.pressed_index != u16::MAX {
+                    self.pressed_index = u16::MAX;
+                    ctx.changed = true;
+                }
+                EventResult::Ignored
+            }
             UiEvent::Pointer(PointerEvent::DragStart { start, .. }) => {
+                if self.pressed_index != u16::MAX {
+                    self.pressed_index = u16::MAX;
+                    ctx.changed = true;
+                }
                 if self.scroll.max_scroll() > 0 && content.contains(start) {
                     self.scroll.begin_drag();
                     return EventResult::Consumed;
@@ -965,10 +1066,15 @@ where
                 EventResult::Ignored
             }
             UiEvent::Pointer(PointerEvent::DragEnd { .. } | PointerEvent::Cancel) => {
+                if self.pressed_index != u16::MAX {
+                    self.pressed_index = u16::MAX;
+                    ctx.changed = true;
+                }
                 self.scroll.end_drag();
                 EventResult::Ignored
             }
             UiEvent::Pointer(PointerEvent::Click(pos)) => {
+                self.pressed_index = u16::MAX;
                 if content.contains(pos) {
                     let local_y = pos
                         .y
@@ -982,6 +1088,7 @@ where
                                 self.active_index = idx.min(usize::from(u16::MAX)) as u16;
                                 ctx.focus.set_current(base_slot);
                             } else {
+                                self.last_focused_idx = idx.min(usize::from(u16::MAX - 1)) as u16;
                                 ctx.focus.set_current(base_slot.saturating_add(idx));
                             }
                             ctx.changed = true;

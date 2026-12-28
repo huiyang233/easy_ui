@@ -1,0 +1,22 @@
+[package]
+name = "easy_ui_ra_dave2d"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Renesas RA (RA6M3/RA6M4/RA8) TES D/AVE 2D GPU hardware acceleration backend for easy_ui (no_std, 0 unsafe)"
+
+[features]
+default = []
+# Built-in zero-boilerplate RA6M3 hardware backend powered by `ra6m3-hal`
+ra6m3 = ["dep:ra6m3-hal"]
+
+[dependencies]
+easy_ui_core.workspace = true
+ra6m3-hal = { git = "https://github.com/huiyang233/renesa-hal.git", optional = true }
+
+[lints]
+workspace = true

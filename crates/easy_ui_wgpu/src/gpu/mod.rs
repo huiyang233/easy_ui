@@ -1,4 +1,8 @@
-//! `wgpu` incremental texture upload and fullscreen shader render pipeline implementation.
+//! `wgpu` GPU rendering pipelines:
+//! - [`WgpuVectorRenderer`] + [`WgpuVectorPresenter`]: true hardware WGSL SDF instanced vector renderer
+//! - [`WgpuCanvasRenderer`] + [`WgpuPresenter`]: incremental RGBA8 texture upload presenter
+
+pub mod vector;
 
 use core::convert::Infallible;
 

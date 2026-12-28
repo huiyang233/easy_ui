@@ -358,6 +358,7 @@ pub struct Carousel<State, Msg, Items = EmptyChildren, S: StyleRef = Style> {
     pos_fp: Animated<i32>,
     last_rect: CompactRect,
     dragging: bool,
+    pressed: bool,
     drag_start_fp: i32,
     style: S,
 }
@@ -382,6 +383,7 @@ impl<State, Msg> Carousel<State, Msg, EmptyChildren, Style> {
             pos_fp: Animated::new(0, 260, Easing::EaseOutCubic),
             last_rect: CompactRect::ZERO,
             dragging: false,
+            pressed: false,
             drag_start_fp: 0,
             style: Style::new(),
         }
@@ -417,6 +419,7 @@ impl<State, Msg, Items, S: StyleRef> Carousel<State, Msg, Items, S> {
             pos_fp: self.pos_fp,
             last_rect: self.last_rect,
             dragging: self.dragging,
+            pressed: self.pressed,
             drag_start_fp: self.drag_start_fp,
             style,
         }
@@ -444,6 +447,7 @@ impl<State, Msg, Items, S: StyleRef> Carousel<State, Msg, Items, S> {
             pos_fp: self.pos_fp,
             last_rect: self.last_rect,
             dragging: self.dragging,
+            pressed: self.pressed,
             drag_start_fp: self.drag_start_fp,
             style: self.style,
         }
@@ -468,6 +472,7 @@ impl<State, Msg, Items, S: StyleRef> Carousel<State, Msg, Items, S> {
             pos_fp: self.pos_fp,
             last_rect: self.last_rect,
             dragging: self.dragging,
+            pressed: self.pressed,
             drag_start_fp: self.drag_start_fp,
             style: self.style,
         }
@@ -734,11 +739,32 @@ where
                 continue;
             }
 
+            let card_rect = if idx == active_idx && self.pressed && !self.dragging {
+                let dx = (card_rect.size.width * 3) / 100;
+                let dy = (card_rect.size.height * 3) / 100;
+                Rect::new(
+                    card_rect.origin.x.saturating_add(dx as i32),
+                    card_rect.origin.y.saturating_add(dy as i32),
+                    card_rect.size.width.saturating_sub(dx.saturating_mul(2)),
+                    card_rect.size.height.saturating_sub(dy.saturating_mul(2)),
+                )
+            } else {
+                card_rect
+            };
+
             let card_clip = ctx.renderer.push_clip(card_rect);
             let op_pushed = ctx.renderer.push_opacity(alpha);
 
             if idx == active_idx {
                 self.items.render_item(idx, state, card_rect, ctx)?;
+                if self.pressed && !self.dragging {
+                    ctx.renderer.draw_rounded_rect(
+                        card_rect,
+                        12,
+                        Some(ctx.theme.pressed_overlay),
+                        None,
+                    )?;
+                }
             } else {
                 // Non-centered cards do not consume global focus slots, keeping strict parity with focus_count()
                 let saved_cursor = ctx.focus_cursor;
@@ -831,9 +857,17 @@ where
         let step_px = i32::from(self.slot_step).max(16);
 
         match event {
+            UiEvent::Pointer(PointerEvent::PressDown(pos))
+                if active_rect.contains(pos) && self.on_activate.is_some() =>
+            {
+                self.pressed = true;
+                ctx.changed = true;
+                EventResult::Consumed
+            }
             UiEvent::Pointer(PointerEvent::DragStart { start, current }) if content.contains(start) => {
                 ctx.focus.set_current(slot);
                 self.dragging = true;
+                self.pressed = false;
                 self.drag_start_fp = self.pos_fp.current();
                 let dx = current.x.saturating_sub(start.x);
                 let raw = self.drag_start_fp - (dx * 1000) / step_px;
@@ -860,6 +894,7 @@ where
             }
             UiEvent::Pointer(PointerEvent::DragEnd { total_delta, .. }) if self.dragging => {
                 self.dragging = false;
+                self.pressed = false;
                 let start_slot = (self.drag_start_fp.saturating_add(500)).div_euclid(1000);
                 let target_slot = if total_delta.x < -36 {
                     start_slot.saturating_add(1)
@@ -873,14 +908,22 @@ where
             }
             UiEvent::Pointer(PointerEvent::PressUp(_) | PointerEvent::Cancel) if self.dragging => {
                 self.dragging = false;
+                self.pressed = false;
                 let target_slot = (self.pos_fp.current().saturating_add(500)).div_euclid(1000);
                 ctx.changed = true;
                 EventResult::consumed_or_emit(self.snap_to_slot(state, target_slot))
+            }
+            UiEvent::Pointer(PointerEvent::PressUp(_) | PointerEvent::Cancel) if self.pressed => {
+                self.pressed = false;
+                ctx.changed = true;
+                EventResult::Ignored
             }
             // Clicking the centered card activates it when `on_activate` is bound
             UiEvent::Pointer(PointerEvent::Click(pos))
                 if active_rect.contains(pos) && self.on_activate.is_some() =>
             {
+                self.pressed = false;
+                ctx.changed = true;
                 EventResult::consumed_or_emit(self.on_activate.map(|f| f(active_idx)))
             }
             // Clicking a left/right side card snaps it to center

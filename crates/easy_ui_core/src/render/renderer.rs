@@ -811,6 +811,155 @@ pub trait Renderer {
         Ok(())
     }
 
+    /// Fills a vertical trapezoid bounded on top by the line segment `p0 -> p1` (`p0.x < p1.x`)
+    /// and on the bottom by `y = bottom_y`. Used by `Chart` and `Sparkline` area fills.
+    ///
+    /// GPU backends (e.g. `easy_ui_ra_dave2d`) override this with a single hardware limiter pass;
+    /// software backends fall back to per-column `fill_rect_alpha` with zero overhead.
+    fn fill_vertical_trapezoid(
+        &mut self,
+        p0: Point,
+        p1: Point,
+        bottom_y: i32,
+        color: Color,
+    ) -> Result<(), Self::Error> {
+        if color.alpha() == 0 || p1.x <= p0.x {
+            return Ok(());
+        }
+        let clip = self.clip_bounds();
+        let dx = p1.x.saturating_sub(p0.x);
+        let dy = p1.y.saturating_sub(p0.y);
+        let x_start = p0.x.max(clip.left());
+        let x_end = p1.x.min(clip.right());
+        let bot = bottom_y.min(clip.bottom());
+        for x in x_start..x_end {
+            let y = p0.y.saturating_add((x.saturating_sub(p0.x).saturating_mul(dy)) / dx);
+            let y_top = y.max(clip.top());
+            let fill_h = bot.saturating_sub(y_top).max(0) as u32;
+            if fill_h > 0 {
+                self.fill_rect_alpha(Rect::new(x, y_top, 1, fill_h), color)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Draws an anti-aliased circular ring or clockwise arc starting at `start_permille`
+    /// (`0..1000`, where `0` is 12 o'clock) with angular span `sweep_permille` (`0..=1000`).
+    ///
+    /// GPU backends (e.g. `easy_ui_ra_dave2d`) override this with hardware quadratic limiters;
+    /// software backends fall back to integer-only SDF rasterization with zero overhead.
+    fn draw_arc_ring(
+        &mut self,
+        center: Point,
+        outer_r: u16,
+        inner_r: u16,
+        start_permille: u16,
+        sweep_permille: u16,
+        color: Color,
+    ) -> Result<(), Self::Error> {
+        let color_alpha = color.alpha();
+        if color_alpha == 0 || sweep_permille == 0 || outer_r <= inner_r {
+            return Ok(());
+        }
+        let outer = i64::from(outer_r);
+        let inner = i64::from(inner_r);
+        let clip = self.clip_bounds();
+        let min_y = center.y.saturating_sub(i32::from(outer_r) + 1).max(clip.top());
+        let max_y = center
+            .y
+            .saturating_add(i32::from(outer_r) + 1)
+            .min(clip.bottom().saturating_sub(1));
+        let min_x = center.x.saturating_sub(i32::from(outer_r) + 1).max(clip.left());
+        let max_x = center
+            .x
+            .saturating_add(i32::from(outer_r) + 1)
+            .min(clip.right().saturating_sub(1));
+        if min_y > max_y || min_x > max_x {
+            return Ok(());
+        }
+
+        let full_ring = sweep_permille >= 1000;
+        let start_p = start_permille % 1000;
+        let outer_skip_sq = (outer + 1) * (outer + 1);
+        let inner_skip = (inner - 1).max(0);
+        let inner_skip_sq = inner_skip * inner_skip;
+        let outer_fp = outer << 8;
+        let inner_fp = inner << 8;
+        #[cfg(not(feature = "fast-shapes"))]
+        let (solid_outer_sq, solid_inner_sq) = {
+            let so = (outer - 1).max(0);
+            let si = inner + 1;
+            (so * so, si * si)
+        };
+        #[cfg(feature = "fast-shapes")]
+        let (outer_exact_sq, inner_exact_sq) = (outer * outer, inner * inner);
+
+        for py in min_y..=max_y {
+            let dy = py.saturating_sub(center.y);
+            let dy_sq = i64::from(dy) * i64::from(dy);
+            for px in min_x..=max_x {
+                let dx = px.saturating_sub(center.x);
+                let d_sq = i64::from(dx) * i64::from(dx) + dy_sq;
+                if d_sq > outer_skip_sq || d_sq < inner_skip_sq {
+                    continue;
+                }
+                if !full_ring {
+                    let ang = clockwise_permille_from_top_sw(dx, dy);
+                    let rel = (ang + 1000 - start_p) % 1000;
+                    if rel > sweep_permille {
+                        continue;
+                    }
+                }
+
+                #[cfg(feature = "fast-shapes")]
+                {
+                    if d_sq > outer_exact_sq || d_sq < inner_exact_sq {
+                        continue;
+                    }
+                    if color_alpha == 255 {
+                        self.draw_pixel(Point::new(px, py), color)?;
+                    } else {
+                        self.blend_pixel(Point::new(px, py), color, color_alpha)?;
+                    }
+                }
+
+                #[cfg(not(feature = "fast-shapes"))]
+                {
+                    if d_sq >= solid_inner_sq && d_sq <= solid_outer_sq {
+                        if color_alpha == 255 {
+                            self.draw_pixel(Point::new(px, py), color)?;
+                        } else {
+                            self.blend_pixel(Point::new(px, py), color, color_alpha)?;
+                        }
+                        continue;
+                    }
+                    let dist_sq_fp = (d_sq as u64) << 16;
+                    let dist_fp = if dist_sq_fp <= u64::from(u32::MAX) {
+                        i64::from((dist_sq_fp as u32).isqrt())
+                    } else {
+                        dist_sq_fp.isqrt() as i64
+                    };
+                    let outer_cov = (outer_fp + 128 - dist_fp).clamp(0, 255) as u32;
+                    if outer_cov == 0 {
+                        continue;
+                    }
+                    let inner_cov = (dist_fp - (inner_fp - 128)).clamp(0, 255) as u32;
+                    if inner_cov == 0 {
+                        continue;
+                    }
+                    let cov = ((outer_cov * inner_cov + 128) >> 8) as u8;
+                    let eff = mul_alpha(cov, color_alpha);
+                    if eff == 255 {
+                        self.draw_pixel(Point::new(px, py), color)?;
+                    } else if eff > 0 {
+                        self.blend_pixel(Point::new(px, py), color, eff)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Draws a 256-level anti-aliased line segment (narrow-band fixed-point SDF with zero inner-loop division;
     /// uses pure integer Bresenham when `fast-shapes` is enabled).
     fn draw_line(
@@ -1335,6 +1484,28 @@ const fn mul_alpha(a: u8, b: u8) -> u8 {
     mul_alpha_fast(a, b)
 }
 
+/// Fast integer `atan2` approximation returning clockwise permille `[0, 1000)` from 12 o'clock.
+#[inline]
+fn clockwise_permille_from_top_sw(dx: i32, dy: i32) -> u16 {
+    if dx == 0 && dy == 0 {
+        return 0;
+    }
+    let ax = dx.abs();
+    let ay = dy.abs();
+    let octant = if ax >= ay {
+        (ay.saturating_mul(125) / ax.max(1)) as u16
+    } else {
+        250u16.saturating_sub((ax.saturating_mul(125) / ay.max(1)) as u16)
+    };
+    let from_east = match (dx >= 0, dy >= 0) {
+        (true, true) => octant,
+        (false, true) => 500u16.saturating_sub(octant),
+        (false, false) => 500u16.saturating_add(octant),
+        (true, false) => 1000u16.saturating_sub(octant) % 1000,
+    };
+    (from_east + 250) % 1000
+}
+
 #[inline]
 const fn lerp_u8_fast(a: u8, b: u8, t: u8) -> u8 {
     if a == b {
@@ -1681,6 +1852,314 @@ impl<R: Renderer, const DEPTH: usize> Renderer for ClippedRenderer<'_, R, DEPTH>
             self.inner
                 .fill_rect_alpha(clipped, Color::rgba(color.r, color.g, color.b, eff))
         }
+    }
+
+    fn draw_rounded_rect(
+        &mut self,
+        rect: Rect,
+        radius: u16,
+        fill: Option<Color>,
+        border: Option<(u16, Color)>,
+    ) -> Result<(), Self::Error> {
+        let opacity = self.effective_opacity;
+        if opacity == 0 || rect.is_empty() || rect.intersect(self.effective_clip).is_empty() {
+            return Ok(());
+        }
+        let clip = self.effective_clip;
+        let fully_inside = rect.left() >= clip.left()
+            && rect.top() >= clip.top()
+            && rect.right() <= clip.right()
+            && rect.bottom() <= clip.bottom();
+        if fully_inside {
+            let eff_fill = fill.map(|c| Color::rgba(c.r, c.g, c.b, mul_alpha(c.a, opacity)));
+            let eff_border = border
+                .map(|(w, c)| (w, Color::rgba(c.r, c.g, c.b, mul_alpha(c.a, opacity))));
+            return self.inner.draw_rounded_rect(rect, radius, eff_fill, eff_border);
+        }
+        // Partially clipped (e.g., Carousel swipe or Toast slide-in): preserve rounded corners
+        // by running the SDF rounded-rect path through `self` (which clips & applies opacity).
+        let max_r = (rect.size.width.min(rect.size.height) / 2) as u16;
+        let r = radius.min(max_r);
+        if r == 0 {
+            if let Some(fc) = fill {
+                self.fill_rect_alpha(rect, fc)?;
+            }
+            if let Some((bw, bc)) = border
+                && bw > 0
+            {
+                self.draw_border(rect, bw, bc)?;
+            }
+            return Ok(());
+        }
+        let ri = i32::from(r);
+        let fill = fill.filter(|c| c.a > 0);
+        let border = border.filter(|&(bw, c)| bw > 0 && c.a > 0);
+
+        // Middle horizontal band (no corners)
+        let mid_h = rect.size.height.saturating_sub(u32::from(r).saturating_mul(2));
+        if mid_h > 0 {
+            if let Some(fc) = fill {
+                let inset = border.map_or(0, |(bw, _)| u32::from(bw));
+                let inner_w = rect.size.width.saturating_sub(inset.saturating_mul(2));
+                if inner_w > 0 {
+                    self.fill_rect_alpha(
+                        Rect::new(
+                            rect.left().saturating_add(inset as i32),
+                            rect.top().saturating_add(ri),
+                            inner_w,
+                            mid_h,
+                        ),
+                        fc,
+                    )?;
+                }
+            }
+            if let Some((bw, bc)) = border {
+                let bw32 = u32::from(bw);
+                self.fill_rect_alpha(Rect::new(rect.left(), rect.top().saturating_add(ri), bw32, mid_h), bc)?;
+                self.fill_rect_alpha(
+                    Rect::new(
+                        rect.right().saturating_sub(bw32 as i32),
+                        rect.top().saturating_add(ri),
+                        bw32,
+                        mid_h,
+                    ),
+                    bc,
+                )?;
+            }
+        }
+        // Top & bottom straight bands between corners
+        let mid_w = rect.size.width.saturating_sub(u32::from(r).saturating_mul(2));
+        if mid_w > 0 {
+            let bw32 = border.map_or(0, |(bw, _)| u32::from(bw));
+            if let Some(fc) = fill {
+                let fill_h = u32::from(r).saturating_sub(bw32);
+                if fill_h > 0 {
+                    self.fill_rect_alpha(
+                        Rect::new(
+                            rect.left().saturating_add(ri),
+                            rect.top().saturating_add(bw32 as i32),
+                            mid_w,
+                            fill_h,
+                        ),
+                        fc,
+                    )?;
+                    self.fill_rect_alpha(
+                        Rect::new(
+                            rect.left().saturating_add(ri),
+                            rect.bottom().saturating_sub(ri),
+                            mid_w,
+                            fill_h,
+                        ),
+                        fc,
+                    )?;
+                }
+            }
+            if let Some((bw, bc)) = border {
+                let bw32 = u32::from(bw);
+                self.fill_rect_alpha(Rect::new(rect.left().saturating_add(ri), rect.top(), mid_w, bw32), bc)?;
+                self.fill_rect_alpha(
+                    Rect::new(
+                        rect.left().saturating_add(ri),
+                        rect.bottom().saturating_sub(bw32 as i32),
+                        mid_w,
+                        bw32,
+                    ),
+                    bc,
+                )?;
+            }
+        }
+        // Four r×r AA corners (clipped per-pixel by `self.blend_pixel`)
+        let outer_r_fp = ri.saturating_mul(256);
+        let inner_r_fp = border.map_or(outer_r_fp, |(bw, _)| {
+            ri.saturating_sub(i32::from(bw)).max(0).saturating_mul(256)
+        });
+        for cy_off in 0..ri {
+            let dy_fp = (ri - cy_off) * 256 - 128;
+            let dy_sq = (dy_fp as i64) * (dy_fp as i64);
+            for cx_off in 0..ri {
+                let dx_fp = (ri - cx_off) * 256 - 128;
+                let dist_fp = (((dx_fp as i64) * (dx_fp as i64) + dy_sq) as u64).isqrt() as i32;
+                let outer_cov = (outer_r_fp + 128 - dist_fp).clamp(0, 255) as u8;
+                if outer_cov == 0 {
+                    continue;
+                }
+                let inner_cov = (inner_r_fp + 128 - dist_fp).clamp(0, 255) as u8;
+                let pts = [
+                    Point::new(rect.left() + cx_off, rect.top() + cy_off),
+                    Point::new(rect.right() - 1 - cx_off, rect.top() + cy_off),
+                    Point::new(rect.left() + cx_off, rect.bottom() - 1 - cy_off),
+                    Point::new(rect.right() - 1 - cx_off, rect.bottom() - 1 - cy_off),
+                ];
+                match (fill, border) {
+                    (Some(fc), Some((_, bc))) => {
+                        let fc_a = mul_alpha(fc.a, inner_cov);
+                        let bc_a = mul_alpha(bc.a, outer_cov.saturating_sub(inner_cov));
+                        for pt in pts {
+                            if bc_a > 0 {
+                                self.blend_pixel(pt, bc, bc_a)?;
+                            }
+                            if fc_a > 0 {
+                                self.blend_pixel(pt, fc, fc_a)?;
+                            }
+                        }
+                    }
+                    (Some(fc), None) => {
+                        let a = mul_alpha(fc.a, outer_cov);
+                        if a > 0 {
+                            for pt in pts {
+                                self.blend_pixel(pt, fc, a)?;
+                            }
+                        }
+                    }
+                    (None, Some((_, bc))) => {
+                        let a = mul_alpha(bc.a, outer_cov.saturating_sub(inner_cov));
+                        if a > 0 {
+                            for pt in pts {
+                                self.blend_pixel(pt, bc, a)?;
+                            }
+                        }
+                    }
+                    (None, None) => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn draw_circle(
+        &mut self,
+        center: Point,
+        radius: u16,
+        fill: Option<Color>,
+        border: Option<(u16, Color)>,
+    ) -> Result<(), Self::Error> {
+        let opacity = self.effective_opacity;
+        if opacity == 0 || radius == 0 {
+            return Ok(());
+        }
+        let r = i32::from(radius);
+        let clip = self.effective_clip;
+        let fully_inside = center.x.saturating_sub(r) >= clip.left()
+            && center.y.saturating_sub(r) >= clip.top()
+            && center.x.saturating_add(r) < clip.right()
+            && center.y.saturating_add(r) < clip.bottom();
+        if fully_inside {
+            let eff_fill = fill.map(|c| Color::rgba(c.r, c.g, c.b, mul_alpha(c.a, opacity)));
+            let eff_border = border
+                .map(|(w, c)| (w, Color::rgba(c.r, c.g, c.b, mul_alpha(c.a, opacity))));
+            return self.inner.draw_circle(center, radius, eff_fill, eff_border);
+        }
+        Ok(())
+    }
+
+    fn draw_line(
+        &mut self,
+        p0: Point,
+        p1: Point,
+        width: u16,
+        color: Color,
+    ) -> Result<(), Self::Error> {
+        let opacity = self.effective_opacity;
+        let eff = mul_alpha(color.a, opacity);
+        if eff == 0 || width == 0 {
+            return Ok(());
+        }
+        let pad = i32::from(width);
+        let clip = self.effective_clip;
+        let fully_inside = p0.x.min(p1.x).saturating_sub(pad) >= clip.left()
+            && p0.y.min(p1.y).saturating_sub(pad) >= clip.top()
+            && p0.x.max(p1.x).saturating_add(pad) < clip.right()
+            && p0.y.max(p1.y).saturating_add(pad) < clip.bottom();
+        if fully_inside {
+            return self
+                .inner
+                .draw_line(p0, p1, width, Color::rgba(color.r, color.g, color.b, eff));
+        }
+        let dx = p1.x.saturating_sub(p0.x).abs();
+        let dy = p1.y.saturating_sub(p0.y).abs();
+        let steps = dx.max(dy).max(1);
+        for s in 0..=steps {
+            let x = p0.x.saturating_add((p1.x.saturating_sub(p0.x).saturating_mul(s)) / steps);
+            let y = p0.y.saturating_add((p1.y.saturating_sub(p0.y).saturating_mul(s)) / steps);
+            self.draw_pixel(Point::new(x, y), Color::rgba(color.r, color.g, color.b, eff))?;
+        }
+        Ok(())
+    }
+
+    fn fill_vertical_trapezoid(
+        &mut self,
+        p0: Point,
+        p1: Point,
+        bottom_y: i32,
+        color: Color,
+    ) -> Result<(), Self::Error> {
+        let opacity = self.effective_opacity;
+        let eff = mul_alpha(color.a, opacity);
+        if eff == 0 || p1.x <= p0.x {
+            return Ok(());
+        }
+        let clip = self.effective_clip;
+        let top_y = p0.y.min(p1.y);
+        let fully_inside = p0.x >= clip.left()
+            && p1.x <= clip.right()
+            && top_y >= clip.top()
+            && bottom_y <= clip.bottom();
+        if fully_inside {
+            return self.inner.fill_vertical_trapezoid(
+                p0,
+                p1,
+                bottom_y,
+                Color::rgba(color.r, color.g, color.b, eff),
+            );
+        }
+        let dx = p1.x.saturating_sub(p0.x);
+        let dy = p1.y.saturating_sub(p0.y);
+        let x_start = p0.x.max(clip.left());
+        let x_end = p1.x.min(clip.right());
+        let bot = bottom_y.min(clip.bottom());
+        let c = Color::rgba(color.r, color.g, color.b, eff);
+        for x in x_start..x_end {
+            let y = p0.y.saturating_add((x.saturating_sub(p0.x).saturating_mul(dy)) / dx);
+            let y_top = y.max(clip.top());
+            let fill_h = bot.saturating_sub(y_top).max(0) as u32;
+            if fill_h > 0 {
+                self.fill_rect_alpha(Rect::new(x, y_top, 1, fill_h), c)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn draw_arc_ring(
+        &mut self,
+        center: Point,
+        outer_r: u16,
+        inner_r: u16,
+        start_permille: u16,
+        sweep_permille: u16,
+        color: Color,
+    ) -> Result<(), Self::Error> {
+        let opacity = self.effective_opacity;
+        let eff = mul_alpha(color.a, opacity);
+        if eff == 0 || sweep_permille == 0 || outer_r <= inner_r {
+            return Ok(());
+        }
+        let r = i32::from(outer_r);
+        let clip = self.effective_clip;
+        let fully_inside = center.x.saturating_sub(r) >= clip.left()
+            && center.y.saturating_sub(r) >= clip.top()
+            && center.x.saturating_add(r) < clip.right()
+            && center.y.saturating_add(r) < clip.bottom();
+        if fully_inside {
+            return self.inner.draw_arc_ring(
+                center,
+                outer_r,
+                inner_r,
+                start_permille,
+                sweep_permille,
+                Color::rgba(color.r, color.g, color.b, eff),
+            );
+        }
+        Ok(())
     }
 
     fn blit_rgb565_row(&mut self, origin: Point, pixels_be: &[u8]) -> Result<(), Self::Error> {

@@ -108,28 +108,6 @@ impl Styled for Spinner<Style> {
     }
 }
 
-/// Fast integer `atan2` approximation returning clockwise angle in `[0, 360)` starting from 12 o'clock.
-#[inline]
-fn clockwise_deg_from_top(dx: i32, dy: i32) -> u16 {
-    if dx == 0 && dy == 0 {
-        return 0;
-    }
-    let ax = dx.abs();
-    let ay = dy.abs();
-    let octant_deg = if ax >= ay {
-        (ay.saturating_mul(45) / ax.max(1)) as u16
-    } else {
-        90u16.saturating_sub((ax.saturating_mul(45) / ay.max(1)) as u16)
-    };
-    let deg_from_east = match (dx >= 0, dy >= 0) {
-        (true, true) => octant_deg,
-        (false, true) => 180u16.saturating_sub(octant_deg),
-        (false, false) => 180u16.saturating_add(octant_deg),
-        (true, false) => 360u16.saturating_sub(octant_deg) % 360,
-    };
-    (deg_from_east + 90) % 360
-}
-
 impl<State, Msg, S: StyleRef> Widget<State, Msg> for Spinner<S> {
     fn widget_style(&self) -> &Style {
         self.style.as_style()
@@ -184,110 +162,24 @@ impl<State, Msg, S: StyleRef> Widget<State, Msg> for Spinner<S> {
             .track_color
             .unwrap_or_else(|| ctx.theme.color(ColorToken::Border));
 
-        let start_deg = ((self.angle_mdeg / 1000) % 360) as u16;
-        let sweep_deg = self.arc_deg.clamp(10, 350);
+        let start_deg = (self.angle_mdeg / 1000) % 360;
+        let sweep_deg = u32::from(self.arc_deg.clamp(10, 350));
+        let start_permille = ((start_deg * 1000) / 360) as u16;
+        let sweep_permille = ((sweep_deg * 1000) / 360).max(1) as u16;
+        let center = Point::new(cx, cy);
+        let r_out_u16 = r_out.clamp(1, i32::from(u16::MAX)) as u16;
+        let r_in_u16 = r_in.clamp(0, i32::from(u16::MAX)) as u16;
 
-        #[cfg(feature = "fast-shapes")]
-        {
-            let outer_sq = (r_out * 2) * (r_out * 2);
-            let inner_sq = (r_in * 2) * (r_in * 2);
-            for py in min_y..=max_y {
-                let dy = py.saturating_sub(cy);
-                let sy = dy.saturating_mul(2).saturating_add(1);
-                let sy_sq = sy.saturating_mul(sy);
-                for px in min_x..=max_x {
-                    let dx = px.saturating_sub(cx);
-                    let sx = dx.saturating_mul(2).saturating_add(1);
-                    let d_sq = sx.saturating_mul(sx).saturating_add(sy_sq);
-                    if d_sq > outer_sq || d_sq < inner_sq {
-                        continue;
-                    }
-                    let deg = clockwise_deg_from_top(dx, dy);
-                    let rel = (deg + 360 - start_deg) % 360;
-                    let col = if rel <= sweep_deg {
-                        active_col
-                    } else {
-                        track_col
-                    };
-                    ctx.renderer.draw_pixel(Point::new(px, py), col)?;
-                }
-            }
-        }
-
-        #[cfg(not(feature = "fast-shapes"))]
-        {
-            let r_out_fp = r_out.saturating_mul(256);
-            let r_in_fp = r_in.saturating_mul(256);
-            let outer_lim = i64::from(r_out_fp) + 128;
-            let outer_lim_sq = (outer_lim * outer_lim) as u64;
-            let inner_lim = (i64::from(r_in_fp) - 128).max(0);
-            let inner_lim_sq = (inner_lim * inner_lim) as u64;
-            let solid_out = (i64::from(r_out_fp) - 127).max(0);
-            let solid_out_sq = (solid_out * solid_out) as u64;
-            let solid_in = i64::from(r_in_fp) + 127;
-            let solid_in_sq = (solid_in * solid_in) as u64;
-
-            for py in min_y..=max_y {
-                let dy = py.saturating_sub(cy);
-                let sy = i64::from(dy.saturating_mul(256).saturating_add(128));
-                let sy_sq = (sy * sy) as u64;
-                if sy_sq >= outer_lim_sq {
-                    continue;
-                }
-                for px in min_x..=max_x {
-                    let dx = px.saturating_sub(cx);
-                    let sx = i64::from(dx.saturating_mul(256).saturating_add(128));
-                    let dist_sq = (sx * sx) as u64 + sy_sq;
-                    if dist_sq >= outer_lim_sq || dist_sq <= inner_lim_sq {
-                        continue;
-                    }
-
-                    // Fast solid ring interior: guaranteed alpha == 255, zero isqrt, zero blend
-                    if dist_sq <= solid_out_sq && dist_sq >= solid_in_sq {
-                        let deg = clockwise_deg_from_top(dx, dy);
-                        let rel = (deg + 360 - start_deg) % 360;
-                        let col = if rel <= sweep_deg {
-                            active_col
-                        } else {
-                            track_col
-                        };
-                        ctx.renderer.draw_pixel(Point::new(px, py), col)?;
-                        continue;
-                    }
-
-                    let dist = if dist_sq <= u64::from(u32::MAX) {
-                        (dist_sq as u32).isqrt() as i32
-                    } else {
-                        dist_sq.isqrt() as i32
-                    };
-                    let outer_a = 128i32
-                        .saturating_sub(dist.saturating_sub(r_out_fp))
-                        .clamp(0, 255);
-                    if outer_a == 0 {
-                        continue;
-                    }
-                    let inner_a = 128i32
-                        .saturating_sub(dist.saturating_sub(r_in_fp))
-                        .clamp(0, 255);
-                    let ring_a = outer_a.saturating_sub(inner_a) as u8;
-                    if ring_a == 0 {
-                        continue;
-                    }
-                    let deg = clockwise_deg_from_top(dx, dy);
-                    let rel = (deg + 360 - start_deg) % 360;
-                    let col = if rel <= sweep_deg {
-                        active_col
-                    } else {
-                        track_col
-                    };
-                    if ring_a == 255 {
-                        ctx.renderer.draw_pixel(Point::new(px, py), col)?;
-                    } else {
-                        ctx.renderer.blend_pixel(Point::new(px, py), col, ring_a)?;
-                    }
-                }
-            }
-        }
+        ctx.renderer
+            .draw_arc_ring(center, r_out_u16, r_in_u16, 0, 1000, track_col)?;
+        ctx.renderer.draw_arc_ring(
+            center,
+            r_out_u16,
+            r_in_u16,
+            start_permille,
+            sweep_permille,
+            active_col,
+        )?;
         Ok(())
     }
 

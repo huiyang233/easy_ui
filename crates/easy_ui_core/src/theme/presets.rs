@@ -123,6 +123,8 @@ pub struct Theme {
     pub warning: Color,
     /// Danger / error status color.
     pub danger: Color,
+    /// Translucent overlay tint rendered while an interactive widget/item is actively pressed.
+    pub pressed_overlay: Color,
 }
 
 impl Theme {
@@ -161,6 +163,7 @@ impl Theme {
             success: Color::rgb(22, 163, 74),
             warning: Color::rgb(217, 119, 6),
             danger: Color::rgb(220, 38, 38),
+            pressed_overlay: Color::rgba(0, 0, 0, 28),
         }
     }
 
@@ -180,6 +183,7 @@ impl Theme {
             success: Color::rgb(34, 197, 94),
             warning: Color::rgb(245, 158, 11),
             danger: Color::rgb(239, 68, 68),
+            pressed_overlay: Color::rgba(255, 255, 255, 32),
         }
     }
 
@@ -199,6 +203,7 @@ impl Theme {
             success: Color::WHITE,
             warning: Color::WHITE,
             danger: Color::WHITE,
+            pressed_overlay: Color::WHITE,
         }
     }
 }

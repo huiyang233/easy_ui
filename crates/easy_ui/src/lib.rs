@@ -26,6 +26,9 @@ pub use easy_ui_eg as eg;
 #[cfg(feature = "stm32-dma2d")]
 pub use easy_ui_stm32_dma2d as dma2d;
 
+#[cfg(feature = "ra-dave2d")]
+pub use easy_ui_ra_dave2d as dave2d;
+
 #[cfg(feature = "wgpu")]
 pub use easy_ui_wgpu as wgpu;
 
@@ -51,8 +54,16 @@ pub mod prelude {
     #[cfg(feature = "stm32-dma2d")]
     pub use easy_ui_stm32_dma2d::{Dma2dFramebuffer, Dma2dOps};
 
+    #[cfg(feature = "ra-dave2d")]
+    pub use easy_ui_ra_dave2d::{Dave2dFramebuffer, Dave2dOps};
+
+    #[cfg(feature = "ra-dave2d-ra6m3")]
+    pub use easy_ui_ra_dave2d::Ra6m3Dave2d;
+
     #[cfg(feature = "wgpu")]
-    pub use easy_ui_wgpu::{WgpuCanvasRenderer, WgpuPresenter};
+    pub use easy_ui_wgpu::{
+        WgpuCanvasRenderer, WgpuPresenter, WgpuVectorPresenter, WgpuVectorRenderer,
+    };
 
     #[cfg(feature = "image")]
     pub use easy_ui_image::image;

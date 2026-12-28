@@ -255,8 +255,12 @@ pub struct VirtualKeyboard {
     pub mode: InputMode,
     /// Active sub-page for full text keyboard (lower/upper/symbols).
     pub page: TextKbPage,
-    /// Currently highlighted key index for encoder navigation.
+    /// Currently highlighted key index for encoder/keyboard navigation.
     pub selected_idx: usize,
+    /// Key currently held down by pointer touch (springs back to `None` on release).
+    pub pressed_idx: Option<usize>,
+    /// Whether the encoder/keyboard selection ring is visible (hidden on touch so no key stays stuck).
+    pub show_selection: bool,
     /// Optional custom keyboard overlay height in pixels (defaults to 168px text / 176px numeric).
     pub height: Option<u16>,
     /// Optional Flash-resident custom action key labels (defaults to [`KeyboardLabels::ASCII`]).
@@ -271,6 +275,8 @@ impl VirtualKeyboard {
             mode,
             page: TextKbPage::Lower,
             selected_idx: 0,
+            pressed_idx: None,
+            show_selection: false,
             height: None,
             labels: None,
         }
@@ -318,6 +324,7 @@ impl VirtualKeyboard {
         }
         let next = (self.selected_idx as i32 + i32::from(delta)).rem_euclid(count as i32) as usize;
         self.selected_idx = next;
+        self.show_selection = true;
     }
 
     /// Returns the action for the currently highlighted key.
@@ -446,12 +453,13 @@ impl VirtualKeyboard {
                     .checked_div(total_weight)
                     .unwrap_or(0);
                 let krect = Rect::new(rx, ry, kw, row_h);
-                let is_sel = global_idx == self.selected_idx;
+                let is_pressed = self.pressed_idx == Some(global_idx);
+                let is_sel = self.show_selection && global_idx == self.selected_idx;
                 let is_done = matches!(key.action, KeyAction::Done);
                 let is_shift_active =
                     matches!(key.action, KeyAction::ToggleShift) && self.page == TextKbPage::Upper;
 
-                let (bg, fg, border) = if is_sel {
+                let (bg, fg, border) = if is_pressed || is_sel {
                     (
                         ctx.theme.color(ColorToken::FocusRing),
                         ctx.theme.color(ColorToken::OnPrimary),

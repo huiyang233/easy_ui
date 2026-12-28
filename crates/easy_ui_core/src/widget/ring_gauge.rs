@@ -161,11 +161,6 @@ impl<State, Msg, S: StyleRef> Widget<State, Msg> for RingGauge<'_, State, S> {
         let outer_r = (diameter / 2).saturating_sub(1) as i64;
         let thick = i64::from(self.thickness).min(outer_r.saturating_sub(1)).max(1);
         let inner_r = outer_r.saturating_sub(thick);
-
-        #[cfg(not(feature = "fast-shapes"))]
-        let outer_fp = outer_r * 256;
-        #[cfg(not(feature = "fast-shapes"))]
-        let inner_fp = inner_r * 256;
         let sweep_permille = u32::from(self.anim_permille.current());
 
         let track_c = self
@@ -177,97 +172,24 @@ impl<State, Msg, S: StyleRef> Widget<State, Msg> for RingGauge<'_, State, S> {
             .map(|c| c.resolve(ctx.theme))
             .unwrap_or_else(|| ctx.theme.color(ColorToken::Primary));
 
-        let clip = ctx.renderer.raster_clip();
-        let min_y = cy.saturating_sub(outer_r as i32 + 1).max(clip.top());
-        let max_y = cy
-            .saturating_add(outer_r as i32 + 1)
-            .min(clip.bottom().saturating_sub(1));
-        let min_x = cx.saturating_sub(outer_r as i32 + 1).max(clip.left());
-        let max_x = cx
-            .saturating_add(outer_r as i32 + 1)
-            .min(clip.right().saturating_sub(1));
+        let center = Point::new(cx, cy);
+        let r_out_u16 = outer_r.clamp(1, i64::from(u16::MAX)) as u16;
+        let r_in_u16 = inner_r.clamp(0, i64::from(u16::MAX)) as u16;
 
-        if min_y > max_y || min_x > max_x {
-            return Ok(());
+        // Draw background track ring, then active progress arc (uses GPU when available, else SW SDF)
+        if sweep_permille < 1000 {
+            ctx.renderer
+                .draw_arc_ring(center, r_out_u16, r_in_u16, 0, 1000, track_c)?;
         }
-
-        let outer_skip_sq = (outer_r + 1) * (outer_r + 1);
-        let inner_skip = (inner_r - 1).max(0);
-        let inner_skip_sq = inner_skip * inner_skip;
-        #[cfg(not(feature = "fast-shapes"))]
-        let (solid_outer_sq, solid_inner_sq) = {
-            let so = (outer_r - 1).max(0);
-            let si = inner_r + 1;
-            (so * so, si * si)
-        };
-        #[cfg(feature = "fast-shapes")]
-        let (outer_exact_sq, inner_exact_sq) = (outer_r * outer_r, inner_r * inner_r);
-
-        for py in min_y..=max_y {
-            let dy = py.saturating_sub(cy);
-            let dy_sq = i64::from(dy) * i64::from(dy);
-            for px in min_x..=max_x {
-                let dx = px.saturating_sub(cx);
-                let d_sq = i64::from(dx) * i64::from(dx) + dy_sq;
-                if d_sq > outer_skip_sq || d_sq < inner_skip_sq {
-                    continue;
-                }
-
-                #[cfg(feature = "fast-shapes")]
-                {
-                    if d_sq > outer_exact_sq || d_sq < inner_exact_sq {
-                        continue;
-                    }
-                    let is_active = sweep_permille >= 1000
-                        || (sweep_permille > 0
-                            && clockwise_permille_from_top(dx, dy) <= sweep_permille);
-                    let color = if is_active { ring_c } else { track_c };
-                    ctx.renderer.draw_pixel(Point::new(px, py), color)?;
-                }
-
-                #[cfg(not(feature = "fast-shapes"))]
-                {
-                    // Fast path: interior solid ring band (guaranteed alpha == 255, zero isqrt, zero blend)
-                    if d_sq >= solid_inner_sq && d_sq <= solid_outer_sq {
-                        let is_active = sweep_permille >= 1000
-                            || (sweep_permille > 0
-                                && clockwise_permille_from_top(dx, dy) <= sweep_permille);
-                        let color = if is_active { ring_c } else { track_c };
-                        ctx.renderer.draw_pixel(Point::new(px, py), color)?;
-                        continue;
-                    }
-
-                    let dist_sq_fp = (d_sq as u64) << 16;
-                    let dist_fp = if dist_sq_fp <= u64::from(u32::MAX) {
-                        i64::from((dist_sq_fp as u32).isqrt())
-                    } else {
-                        dist_sq_fp.isqrt() as i64
-                    };
-
-                    let outer_cov = (outer_fp + 128 - dist_fp).clamp(0, 255) as u32;
-                    if outer_cov == 0 {
-                        continue;
-                    }
-                    let inner_cov = (dist_fp - (inner_fp - 128)).clamp(0, 255) as u32;
-                    if inner_cov == 0 {
-                        continue;
-                    }
-                    let alpha = ((outer_cov * inner_cov + 128) >> 8) as u8;
-                    if alpha == 0 {
-                        continue;
-                    }
-
-                    let is_active = sweep_permille >= 1000
-                        || (sweep_permille > 0
-                            && clockwise_permille_from_top(dx, dy) <= sweep_permille);
-                    let color = if is_active { ring_c } else { track_c };
-                    if alpha == 255 {
-                        ctx.renderer.draw_pixel(Point::new(px, py), color)?;
-                    } else {
-                        ctx.renderer.blend_pixel(Point::new(px, py), color, alpha)?;
-                    }
-                }
-            }
+        if sweep_permille > 0 {
+            ctx.renderer.draw_arc_ring(
+                center,
+                r_out_u16,
+                r_in_u16,
+                0,
+                sweep_permille.min(1000) as u16,
+                ring_c,
+            )?;
         }
 
         // Center text
@@ -327,58 +249,5 @@ impl<State, Msg, S: StyleRef> Widget<State, Msg> for RingGauge<'_, State, S> {
 
     fn next_tick_in_ms(&self) -> Option<u32> {
         self.anim_permille.next_tick_in_ms()
-    }
-}
-
-/// Integer-only calculation of the clockwise angle from 12 o'clock in permille (`0..=1000`, accuracy < 0.15°).
-/// Uses pure 32-bit hardware arithmetic (`UDIV`, zero 64-bit software division).
-#[inline]
-fn clockwise_permille_from_top(dx: i32, dy: i32) -> u32 {
-    if dx == 0 && dy == 0 {
-        return 0;
-    }
-    let u = dx;
-    let v = dy.saturating_neg();
-    let au = u.unsigned_abs();
-    let av = v.unsigned_abs();
-
-    // Compute the permille [0, 125] for atan(min/max) within the [0, 45°] octant
-    #[inline]
-    fn octant(min_v: u32, max_v: u32) -> u32 {
-        if max_v == 0 {
-            return 0;
-        }
-        let t = (min_v << 8) / max_v; // 0..=256 (fits u32 easily for any screen coord)
-        (t * (125 * 256 + 45 * (256 - t))) >> 16
-    }
-
-    if u >= 0 && v >= 0 {
-        // First quadrant (0..=250)
-        if au <= av {
-            octant(au, av)
-        } else {
-            250u32.saturating_sub(octant(av, au))
-        }
-    } else if u >= 0 && v < 0 {
-        // Second quadrant (250..=500)
-        if av <= au {
-            250u32.saturating_add(octant(av, au))
-        } else {
-            500u32.saturating_sub(octant(au, av))
-        }
-    } else if u < 0 && v <= 0 {
-        // Third quadrant (500..=750)
-        if au <= av {
-            500u32.saturating_add(octant(au, av))
-        } else {
-            750u32.saturating_sub(octant(av, au))
-        }
-    } else {
-        // Fourth quadrant (750..=1000)
-        if av <= au {
-            750u32.saturating_add(octant(av, au))
-        } else {
-            1000u32.saturating_sub(octant(au, av))
-        }
     }
 }

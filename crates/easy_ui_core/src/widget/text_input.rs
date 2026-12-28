@@ -589,11 +589,29 @@ impl<State, Msg: Copy, const N: usize, S: StyleRef> Widget<State, Msg>
             }
             UiEvent::Nav(NavEvent::Back) => {
                 self.active = false;
+                self.keyboard.pressed_idx = None;
                 ctx.focus.exit_edit();
                 ctx.changed = true;
                 EventResult::Consumed
             }
+            UiEvent::Pointer(PointerEvent::PressDown(pos)) => {
+                self.keyboard.show_selection = false;
+                if let Some((idx, _)) = self.keyboard.hit_test(root_rect.size, pos) {
+                    self.keyboard.pressed_idx = Some(idx);
+                    ctx.changed = true;
+                }
+                EventResult::Consumed
+            }
+            UiEvent::Pointer(PointerEvent::PressUp(_) | PointerEvent::Cancel) => {
+                if self.keyboard.pressed_idx.is_some() {
+                    self.keyboard.pressed_idx = None;
+                    ctx.changed = true;
+                }
+                EventResult::Consumed
+            }
             UiEvent::Pointer(PointerEvent::Click(pos)) => {
+                self.keyboard.pressed_idx = None;
+                self.keyboard.show_selection = false;
                 if let Some((idx, action)) = self.keyboard.hit_test(root_rect.size, pos) {
                     self.keyboard.selected_idx = idx;
                     let msg = self.apply_key_action(state, action, ctx);
@@ -602,9 +620,6 @@ impl<State, Msg: Copy, const N: usize, S: StyleRef> Widget<State, Msg>
                 self.active = false;
                 ctx.focus.exit_edit();
                 ctx.changed = true;
-                EventResult::Consumed
-            }
-            UiEvent::Pointer(PointerEvent::PressDown(_) | PointerEvent::PressUp(_)) => {
                 EventResult::Consumed
             }
             _ => EventResult::Ignored,

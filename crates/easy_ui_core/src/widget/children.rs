@@ -766,7 +766,7 @@ fn compute_child_rect_inner(
                     let cross_offset = match eff_cross {
                         CrossAlign::Start | CrossAlign::Stretch => 0,
                         CrossAlign::Center => {
-                            (content_rect.size.width.saturating_sub(w) / 2) as i32
+                            (content_rect.size.width as i32).saturating_sub(w as i32) / 2
                         }
                         CrossAlign::End => content_rect.size.width.saturating_sub(w) as i32,
                     };
@@ -782,7 +782,7 @@ fn compute_child_rect_inner(
                     let cross_offset = match eff_cross {
                         CrossAlign::Start | CrossAlign::Stretch => 0,
                         CrossAlign::Center => {
-                            (content_rect.size.height.saturating_sub(h) / 2) as i32
+                            (content_rect.size.height as i32).saturating_sub(h as i32) / 2
                         }
                         CrossAlign::End => content_rect.size.height.saturating_sub(h) as i32,
                     };

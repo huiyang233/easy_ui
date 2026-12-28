@@ -228,7 +228,10 @@ fn distribute_flex_metrics(
     } else {
         let (start_offset, effective_gap) = match main_align {
             MainAlign::Start => (0, gap),
-            MainAlign::Center => ((free_space / 2) as i32, gap),
+            MainAlign::Center => (
+                (available_main as i32).saturating_sub(total_content_main as i32) / 2,
+                gap,
+            ),
             MainAlign::End => (free_space as i32, gap),
             MainAlign::SpaceBetween => {
                 if metrics.flow_count > 1 {
